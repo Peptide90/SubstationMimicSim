@@ -1,7 +1,7 @@
 import type { DrawingDocument, FaultType, LearningTier, RelayFunction } from '../../drawing/model';
 import { isTierAtLeast } from '../../learning/tiers';
 import { CURVE_ORDER, CURVES, curveOf, DEFAULT_TMS, functionSettingA, operatingTimeMs, toSecondary } from '../../protection/curves';
-import type { GradingAnalysis, GradingRelay, HypotheticalFault } from '../../protection/grading';
+import { relayCtRatio, type GradingAnalysis, type GradingRelay, type HypotheticalFault } from '../../protection/grading';
 import { FAULT_MODEL_NOTE, formatAmps } from '../../simulation/faultLevel';
 import { relayFunctions } from '../../simulation/protection';
 
@@ -35,14 +35,6 @@ const nameOf = (doc: DrawingDocument, id: string) =>
   || id;
 
 const seconds = (ms?: number) => (ms === undefined ? '—' : `${(ms / 1000).toFixed(2)} s`);
-
-/** The relay's CT ratio: a ratio on its current input, else the CT symbol it reads. */
-export function relayCtRatio(doc: DrawingDocument, relayId: string): string | undefined {
-  const relay = doc.relays.find((item) => item.id === relayId);
-  const input = relay?.inputs?.find((item) => item.quantity === 'current' || item.quantity === 'earth-residual-current');
-  if (input?.ctRatio) return input.ctRatio;
-  return input?.sourceObjectId ? doc.objects.symbols.find((item) => item.id === input.sourceObjectId)?.engineering?.ctRatio : undefined;
-}
 
 /**
  * Protect › Time–current grading. The curves are drawn from the same
