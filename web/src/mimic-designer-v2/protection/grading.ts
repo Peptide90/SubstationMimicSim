@@ -135,10 +135,4 @@ export function updateRelayFunction(doc: DrawingDocument, relayId: string, funct
   };
 }
 
-/** The relay's CT ratio: a ratio on its current input, else the CT symbol it reads. */
-export function relayCtRatio(doc: DrawingDocument, relayId: string): string | undefined {
-  const relay = doc.relays.find((item) => item.id === relayId);
-  const input = relay?.inputs?.find((item) => item.quantity === 'current' || item.quantity === 'earth-residual-current');
-  if (input?.ctRatio) return input.ctRatio;
-  return input?.sourceObjectId ? doc.objects.symbols.find((item) => item.id === input.sourceObjectId)?.engineering?.ctRatio : undefined;
-}
+export { relayCtRatio } from './curves';

@@ -30,7 +30,7 @@ const short = (text: string, max: number) => (text.length > max ? `${text.slice(
 
 function Contact({ element, x, y, onAction }: { element: SheetElement; x: number; y: number; onAction: (action: ElementAction) => void }) {
   const clickable = Boolean(element.action);
-  const title = `${element.code ? `${element.code} ` : ''}${element.name}${element.detail ? ` — ${element.detail}` : ''}: ${element.conducts ? 'closed' : 'open'}${element.action?.kind === 'toggle-local-remote' ? ' (select to switch Local/Remote)' : element.action?.kind === 'command' ? ` (select to issue a ${element.action.location} ${element.action.command})` : element.action?.kind === 'toggle-override' ? ' (select to insert or remove the override key)' : ''}`;
+  const title = `${element.code ? `${element.code} ` : ''}${element.name}${element.detail ? ` — ${element.detail}` : ''}: ${element.conducts ? 'closed' : 'open'}${element.action?.kind === 'toggle-local-remote' ? ' (select to switch Local/Remote)' : element.action?.kind === 'command' ? ` (select to issue a ${element.action.location} ${element.action.command})` : element.action?.kind === 'toggle-override' ? ' (select to insert or remove the override key)' : element.action?.kind === 'toggle-test-link' ? ' (select to pull or restore the trip test links)' : element.action?.kind === 'toggle-channel' ? ' (select to fail or restore the signalling channel)' : ''}`;
   return (
     <g
       className={`mimic-v2-ladder-contact ${element.conducts ? 'conducts' : 'open'} ${element.live ? 'live' : ''} ${clickable ? 'clickable' : ''}`}

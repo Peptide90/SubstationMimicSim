@@ -226,6 +226,8 @@ export interface RelayFunction {
   curve?: RelayCurveType;
   /** Time multiplier setting for inverse curves. */
   tms?: number;
+  /** Blocking scheme: this element may not trip while any of these relays sees a fault (picks up). */
+  blockedByRelayIds?: string[];
   phases: Phase[];
   requiredInputType?: RelayMeasuredQuantity;
   logic: RelayLogicCondition;
@@ -276,6 +278,18 @@ export interface RelaySettings {
   functions?: RelayFunction[];
   outputActions?: RelayOutputAction[];
   eventHistory?: RelayEvent[];
+  /** Commissioning: trip test links pulled, so the relay's trip contacts are isolated from the trip circuits. */
+  testLinksOpen?: boolean;
+  /** Commissioning: a secondary injection test set connected to the relay, in place of its CTs. */
+  injection?: RelayInjection;
+}
+
+export interface RelayInjection {
+  /** Injected current, secondary amps. */
+  secondaryA: number;
+  /** Phase current, or a single-phase injection the earth element sees as residual. */
+  element: 'phase' | 'earth';
+  startedAt: string;
 }
 
 export interface ScenarioObjective {
@@ -294,6 +308,10 @@ export interface ScenarioObjective {
     | 'identify-faulty-interlock'
     /** The relays discriminate, with margin, for a study fault of faultType on targetObjectId. */
     | 'achieve-grading'
+    /** Secondary injection has timed the relay targetObjectId. */
+    | 'test-relay'
+    /** Relay targetObjectId is back in service: trip links in, no test set connected. */
+    | 'relay-in-service'
     | 'explain-protection-trip'
     | 'maintain-no-live-earth-conflict'
     // Build objectives: grade constructing a drawing, not just operating one.
@@ -369,6 +387,8 @@ export interface ScenarioSuccessRules {
   requireAlarmsCleared?: boolean;
   keepSuppliedObjectIds?: string[];
   requireNoDamagedEquipment?: boolean;
+  /** Fails if testing trips a breaker (secondary injection with the trip links in). */
+  requireNoTestTrip?: boolean;
   timeLimitMs?: number;
 }
 
@@ -692,7 +712,11 @@ export type ContactSource =
   /** A VT's no-volts contact: conducts while the VT measures no voltage (a dead-line check). */
   | { kind: 'voltage-absent'; vtId: string }
   /** An interlock override key switch: conducts while the interlock on objectId is defeated. */
-  | { kind: 'interlock-override'; objectId: string };
+  | { kind: 'interlock-override'; objectId: string }
+  /** A relay's trip test link (test block): conducts unless the links are pulled for testing. */
+  | { kind: 'test-link'; relayId: string }
+  /** Intertrip receive (85): conducts while the sending relay is tripped and its channel is healthy. */
+  | { kind: 'intertrip-receive'; relayId: string };
 
 export interface RungContact {
   id: string;
@@ -733,6 +757,8 @@ export interface SecondaryModel {
   circuits: SecondaryCircuit[];
   /** Devices whose interlock is defeated by an override key. */
   overrides?: string[];
+  /** Relays whose intertrip signalling channel has failed. */
+  failedChannels?: string[];
 }
 
 export interface DrawingDocument {

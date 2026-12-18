@@ -175,6 +175,49 @@ export const builtInScenarioPackages: ScenarioPackage[] = [
     successRules: {},
     failureRules: {}
   }),
+  scenarioFromExample('example-graded-feeders', {
+    name: 'Injection test without tripping the feeder',
+    description: 'Prove the feeder relay operates on its curve with a secondary injection test, while the feeder stays in service — then put the protection back.',
+    difficulty: 'advanced',
+    tags: ['protection', 'commissioning', 'injection'],
+    minTier: 'Engineer',
+    recommendedTier: 'Commissioning Engineer',
+    workspace: 'protect',
+    restrictions: { disableDrawingTools: true, disablePlacement: true, disableDelete: true, disableInspectorEditing: true },
+    teachingSteps: [
+      { id: 'isolate', title: 'Isolate the trips', body: 'Open Protect › Time–current grading. In Commissioning, pull the FDR 51/51N trip test links first: with them in, the injected relay would trip FDR CB and take the feeder off.', waitFor: 'manual' },
+      { id: 'inject', title: 'Inject', body: 'Inject 5 A three-phase into FDR 51/51N. On its 400/1 CT that is 2000 A primary, five times its 400 A setting; the standard inverse curve at TMS 0.1 gives 0.43 s. Check the result against the expected time.', waitFor: 'objective-complete', objectiveId: 'inject' },
+      { id: 'restore', title: 'Back in service', body: 'Restore the trip test links. The protection is out of service until you do — the control room has had a standing alarm all along.', waitFor: 'objective-complete', objectiveId: 'in-service' }
+    ],
+    objectives: [
+      { id: 'inject', text: 'Time FDR 51/51N with a secondary injection test', type: 'test-relay', targetObjectId: 'ex-gr-fdr-relay', hint: 'Commissioning section on the grading sheet: pull the links, set a current, Inject.' },
+      { id: 'in-service', text: 'Return FDR 51/51N to service', type: 'relay-in-service', targetObjectId: 'ex-gr-fdr-relay', requires: ['inject'], hint: 'Restore the trip test links.' }
+    ],
+    successRules: {},
+    failureRules: { requireNoTestTrip: true }
+  }),
+  scenarioFromExample('example-transformer-intertrip', {
+    name: 'The intertrip that did not arrive',
+    description: 'A transformer fault. Its differential protection tripped the local breaker and locked it out, but the remote breaker stayed in until backup protection cleared it. Find out why from the alarms and put it right.',
+    difficulty: 'advanced',
+    tags: ['protection', 'intertrip', 'lockout', 'secondary'],
+    minTier: 'Apprentice',
+    recommendedTier: 'Engineer',
+    workspace: 'operate',
+    restrictions: { disableDrawingTools: true, disablePlacement: true, disableDelete: true, disableInspectorEditing: true, operateView: 'control-room' },
+    faults: [{ ...fault('lesson-it-fault', 'ex-it-tx', 'A-B-C'), phases: ['A', 'B', 'C'], targetPhase: undefined, resistanceOhms: 0, active: true }],
+    teachingSteps: [
+      { id: 'watch', title: 'Watch the protection', body: 'T1 has an internal fault. 87T trips T1 LV CB at once and locks it out (86). It should also send an intertrip to REMOTE HV CB, at the other end of the cable — watch what happens instead.', targetObjectId: 'ex-it-hv-cb', waitFor: 'correct-state', expectedState: 'open' },
+      { id: 'why', title: 'Why was it slow?', body: 'REMOTE HV CB opened late, on its IDMT backup, while T1 was still fed from the grid. Read the alarm list: the intertrip channel had failed. Restore it from Protect › REMOTE HV CB trip & close (the 85 intertrip receive contact).', waitFor: 'objective-complete', objectiveId: 'channel' }
+    ],
+    objectives: [
+      { id: 'tripped', text: 'See the transformer protection operate', type: 'explain-protection-trip', latch: true },
+      { id: 'cleared', text: 'Get the remote breaker open, so the fault is no longer fed', type: 'operate-switchgear', targetObjectId: 'ex-it-hv-cb', targetState: 'open' },
+      { id: 'channel', text: 'Restore the intertrip channel', type: 'relay-in-service', targetObjectId: 'ex-it-87t', hint: 'Protect › REMOTE HV CB trip & close: select the 85 intertrip receive contact to restore the channel.' }
+    ],
+    successRules: {},
+    failureRules: { requireNoDamagedEquipment: true }
+  }, { secondary: { supplies: [], mcbs: [], switches: [], circuits: [], failedChannels: ['ex-it-87t'] } }),
   scenarioFromExample('example-phase-specific-vt-ct', {
     name: 'Single-phase VT fault',
     description: 'Inspect the phase-specific VT and identify the affected phase.',

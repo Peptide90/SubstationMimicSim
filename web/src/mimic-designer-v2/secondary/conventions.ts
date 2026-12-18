@@ -37,7 +37,8 @@ export type DeviceRole = RelayFunctionType | `output:${RelayOutputActionType}` |
 export type CircuitRole =
   | 'aux-a' | 'aux-b' | 'trip-coil' | 'close-coil' | 'local-remote' | 'local-control' | 'remote-control'
   | 'mcb' | 'dc-supply' | 'relay-trip-contact' | 'lockout-contact'
-  | 'ds-aux-a' | 'ds-aux-b' | 'es-aux-a' | 'es-aux-b' | 'interlock-permissive' | 'voltage-absent' | 'interlock-override';
+  | 'ds-aux-a' | 'ds-aux-b' | 'es-aux-a' | 'es-aux-b' | 'interlock-permissive' | 'voltage-absent' | 'interlock-override'
+  | 'test-link' | 'intertrip-receive';
 
 export interface DeviceLabel {
   /** The convention's code, e.g. "51", "I>". Absent in plain. */
@@ -90,7 +91,9 @@ const table: Record<DeviceRole, Entry> = {
   'es-aux-b': { plain: 'Earth switch open contact', ansi: { code: '57b', name: 'Earth switch aux (NC)' }, iec: { code: '-QC', name: 'Aux NC' } },
   'interlock-permissive': { plain: 'Interlock permissive', ansi: { code: '3', name: 'Interlocking relay' }, iec: { code: '-KF', name: 'Interlock release' } },
   'voltage-absent': { plain: 'Dead-line check', ansi: { code: '27', name: 'Dead-line check' }, iec: { code: '-BE', name: 'U< no volts' } },
-  'interlock-override': { plain: 'Interlock override key', ansi: { code: '43IO', name: 'Interlock override' }, iec: { code: '-SF3', name: 'Override key' } }
+  'interlock-override': { plain: 'Interlock override key', ansi: { code: '43IO', name: 'Interlock override' }, iec: { code: '-SF3', name: 'Override key' } },
+  'test-link': { plain: 'Trip test link', ansi: { code: 'TB', name: 'Test block link' }, iec: { code: '-XB', name: 'Test link' } },
+  'intertrip-receive': { plain: 'Intertrip receive', ansi: { code: '85', name: 'Intertrip receive' }, iec: { code: '-KF', name: 'Intertrip receive' } }
 };
 
 export const deviceRoles = Object.keys(table) as DeviceRole[];

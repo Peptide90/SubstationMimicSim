@@ -1,7 +1,7 @@
-import type { DrawingDocument, ElectricalSymbol, FaultMetadata, RelayFunction, RelayOutputAction, RelaySettings } from '../drawing/model';
+import type { DrawingDocument, ElectricalSymbol, FaultMetadata, OperationEvent, RelayFunction, RelayOutputAction, RelaySettings } from '../drawing/model';
 import type { SimulationDerivedState } from './powerFlow';
-import { mainTripTargets, relayTripReachesCoil } from '../secondary/ladder';
-import { functionSettingA, INSTANTANEOUS_MS, isCurrentFunction, operatingTimeMs } from '../protection/curves';
+import { intertripTargets, mainTripTargets, relayTripReachesCoil } from '../secondary/ladder';
+import { functionSettingA, INSTANTANEOUS_MS, isCurrentFunction, operatingTimeMs, relayCtRatio, toPrimary } from '../protection/curves';
 
 const earthFaultTypes = new Set(['phase-to-earth', 'A-E', 'B-E', 'C-E', 'A-B-C-E', 'persistent', 'transient', 'high-impedance']);
 
@@ -43,6 +43,9 @@ export function applyRelayProtectionStep(doc: DrawingDocument, simulation: Simul
   const failedBreakers = new Set<string>();
   const backupBreakers = new Set<string>();
   const failedBackups = new Set<string>();
+  const lockedBreakers = new Set<string>();
+  const notes: { message: string; source: string; severity: OperationEvent['severity']; relayId?: string; targetObjectId?: string }[] = [];
+  const injectionTrips = new Map<string, string>();
   const timestamp = new Date(now).toISOString();
 
   const relays = doc.relays.map((relay) => {
@@ -63,11 +66,24 @@ export function applyRelayProtectionStep(doc: DrawingDocument, simulation: Simul
     });
     if (!state.tripped) return { ...relay, state: 'picked-up' as const, pickedUpAt, functions };
 
-    relayOutputs(relay).forEach((action) => applyRelayOutput(doc, relay, action, openedBreakers, failedBreakers));
+    // Under secondary injection the test set times the relay and stops on its trip contact.
+    const injection = relay.injection;
+    if (injection && relay.state !== 'tripped') {
+      const operated = functions.filter((fn) => fn.state === 'tripped').map((fn) => evaluateRelayFunction(doc, simulation, relay, fn, now, Date.parse(pickedUpAt)).operatingTimeMs).filter((time): time is number => time !== undefined);
+      const timeMs = operated.length ? Math.min(...operated) : now - Date.parse(pickedUpAt);
+      notes.push({ message: `Secondary injection: ${relay.name} operated in ${(timeMs / 1000).toFixed(2)} s at ${injection.secondaryA.toFixed(2)} A ${injection.element}`, source: 'relay-test-result', severity: 'info', relayId: relay.id });
+    }
+
+    // Trip test links pulled: the relay operates, but nothing outside it does — its trips, intertrips and breaker-fail start are all isolated.
+    if (!relay.testLinksOpen) {
+      const opened = new Set<string>();
+      relayOutputs(relay).forEach((action) => applyRelayOutput(doc, relay, action, opened, failedBreakers, lockedBreakers));
+      opened.forEach((id) => { openedBreakers.add(id); if (injection) injectionTrips.set(id, relay.name); });
+    }
 
     const pickupAge = now - Date.parse(pickedUpAt);
     // Backup trips only if the main breaker has failed to clear the fault once the breaker-fail time has run.
-    if (relay.breakerFailEnabled && primaryTripFailed(doc, relay) && pickupAge >= relay.timeDelayMs + relay.breakerFailDelayMs) {
+    if (!relay.testLinksOpen && relay.breakerFailEnabled && primaryTripFailed(doc, relay) && pickupAge >= relay.timeDelayMs + relay.breakerFailDelayMs) {
       relay.backupTripTargetBreakerIds.forEach((breakerId) => {
         // The backup trip has its own contact on the backup breaker's trip circuit; it needs that circuit healthy too.
         if (relayTripReachesCoil(doc, breakerId, relay.id) && !breakerDamaged(doc, breakerId)) backupBreakers.add(breakerId);
@@ -75,8 +91,9 @@ export function applyRelayProtectionStep(doc: DrawingDocument, simulation: Simul
       });
     }
 
-    return { ...relay, state: 'tripped' as const, pickedUpAt, trippedAt: relay.trippedAt ?? timestamp, functions };
+    return { ...relay, state: 'tripped' as const, pickedUpAt, trippedAt: relay.trippedAt ?? timestamp, functions, injection: undefined };
   });
+  injectionTrips.forEach((relayName, breakerId) => notes.push({ message: `${doc.objects.symbols.find((symbol) => symbol.id === breakerId)?.label?.text?.trim() || breakerId} tripped by secondary injection on ${relayName}: the trip links were in`, source: 'injection-trip', severity: 'alarm', targetObjectId: breakerId }));
 
   const allOpened = new Set([...openedBreakers, ...backupBreakers]);
   const name = (id: string) => doc.objects.symbols.find((symbol) => symbol.id === id)?.label?.text?.trim() || id;
@@ -91,7 +108,7 @@ export function applyRelayProtectionStep(doc: DrawingDocument, simulation: Simul
       return [`${nextRelay.name} ${nextRelay.state}`];
     }),
     ...[...openedBreakers].map((id) => `Relay trip opened ${name(id)}`),
-    ...[...failedBreakers].map((id) => `Breaker fail detected on ${name(id)}`),
+    ...[...failedBreakers].map((id) => (isIntertripTarget(doc, id) ? `Intertrip to ${name(id)} not received` : `Breaker fail detected on ${name(id)}`)),
     ...[...backupBreakers].map((id) => `Backup trip opened ${name(id)}`),
     ...[...failedBackups].map((id) => `Backup trip failed on ${name(id)}`)
   ].filter((message) => !alreadyLogged.has(message));
@@ -104,13 +121,15 @@ export function applyRelayProtectionStep(doc: DrawingDocument, simulation: Simul
         ...doc.objects,
         symbols: doc.objects.symbols.map((symbol) =>
           allOpened.has(symbol.id)
-            ? { ...symbol, operation: { ...symbol.operation, switchState: 'open', tripped: true, protectionState: 'tripped' } }
+            ? { ...symbol, operation: { ...symbol.operation, switchState: 'open', tripped: true, protectionState: 'tripped', ...(lockedBreakers.has(symbol.id) ? { lockout: true } : {}) } }
             : symbol
         )
       },
       operationEvents: [
         ...doc.operationEvents,
-        ...events.map((message, index) => ({ id: `event-${now}-${index}`, timestamp, message }))
+        ...events.map((message, index) => ({ id: `event-${now}-${index}`, timestamp, message })),
+        ...[...lockedBreakers].filter((id) => allOpened.has(id) && !doc.objects.symbols.find((symbol) => symbol.id === id)?.operation?.lockout).map((id, index) => ({ id: `event-${now}-lockout-${index}`, timestamp, message: `Lockout (86) operated on ${name(id)}: close blocked until reset`, source: 'lockout', severity: 'protection' as const, targetObjectId: id })),
+        ...notes.map((note, index) => ({ id: `event-${now}-note-${index}`, timestamp, message: note.message, source: note.source, severity: note.severity, targetObjectId: note.targetObjectId ?? note.relayId }))
       ]
     },
     runtime
@@ -155,10 +174,11 @@ function evaluateRelayFunction(doc: DrawingDocument, simulation: SimulationDeriv
     reason: pickedUp ? `${relay.name} ${fn.type} pickup` : undefined
   });
   if (isCurrentFunction(fn.type)) {
-    // Phase elements measure phase current; earth elements measure the residual, which balanced load does not produce.
-    const measured = fn.type.includes('earth') ? maxZoneResidual(doc, simulation, relay) : maxZoneCurrent(doc, simulation, relay, fn);
+    const measured = measuredCurrent(doc, simulation, relay, fn);
     const delay = operatingTimeMs(fn, measured, setting);
-    return { ...timed(delay !== undefined, delay), measuredA: measured };
+    // A blocked element picks up and times, but may not trip while a blocking relay sees the fault.
+    const blocked = delay !== undefined && blockingRelay(doc, simulation, fn) !== undefined;
+    return { ...timed(delay !== undefined, blocked ? undefined : delay), measuredA: measured };
   }
   const maxVoltage = maxZoneVoltage(doc, simulation, relay, fn);
   const thermalActive = fn.type === 'thermal-overload' && maxZoneThermalState(doc, simulation, relay, fn);
@@ -172,13 +192,21 @@ function evaluateRelayFunction(doc: DrawingDocument, simulation: SimulationDeriv
   return timed(pickedUp, fn.instantaneous ? INSTANTANEOUS_MS : fn.timeDelayMs);
 }
 
-function applyRelayOutput(doc: DrawingDocument, relay: RelaySettings, action: RelayOutputAction, openedBreakers: Set<string>, failedBreakers: Set<string>) {
+function applyRelayOutput(doc: DrawingDocument, relay: RelaySettings, action: RelayOutputAction, openedBreakers: Set<string>, failedBreakers: Set<string>, lockedBreakers: Set<string>) {
   if (!action.targetObjectId || !['trip-open-breaker', 'apply-lockout'].includes(action.action)) return;
   const target = doc.objects.symbols.find((symbol) => symbol.id === action.targetObjectId);
   if (!target) return;
   if (target.type !== 'circuit-breaker' && action.targetType !== 'source') return;
   if (target.type === 'circuit-breaker' ? breakerWillFail(doc, action.targetObjectId, relay.id) : breakerDamaged(doc, action.targetObjectId)) failedBreakers.add(action.targetObjectId);
-  else openedBreakers.add(action.targetObjectId);
+  else {
+    openedBreakers.add(action.targetObjectId);
+    // Lockout (86) holds the breaker open until someone investigates and resets it.
+    if (action.action === 'apply-lockout') lockedBreakers.add(action.targetObjectId);
+  }
+}
+
+function isIntertripTarget(doc: DrawingDocument, breakerId: string): boolean {
+  return doc.relays.some((relay) => intertripTargets(relay).includes(breakerId));
 }
 
 export function loadScenario(doc: DrawingDocument, scenarioId: string, now = Date.now()): DrawingDocument {
@@ -219,15 +247,38 @@ export interface FunctionTiming {
   settingA: number;
   /** Undefined when the function does not operate. */
   operatingTimeMs?: number;
+  /** The relay blocking this element, when a blocking scheme holds it. */
+  blockedBy?: string;
+}
+
+/**
+ * What a current element measures. Phase elements see phase current; earth
+ * elements the residual, which balanced load does not produce. Under secondary
+ * injection the test set replaces the CTs: a three-phase injection reaches the
+ * phase elements only, a single-phase one the phase and earth elements both.
+ */
+function measuredCurrent(doc: DrawingDocument, simulation: SimulationDerivedState, relay: RelaySettings, fn: RelayFunction): number {
+  if (relay.injection) {
+    const primary = toPrimary(relay.injection.secondaryA, relayCtRatio(doc, relay.id)) ?? relay.injection.secondaryA;
+    return fn.type.includes('earth') && relay.injection.element !== 'earth' ? 0 : primary;
+  }
+  return fn.type.includes('earth') ? maxZoneResidual(doc, simulation, relay) : maxZoneCurrent(doc, simulation, relay, fn);
+}
+
+/** A relay named in the element's blocking scheme that currently sees a fault (any current element over its setting). */
+function blockingRelay(doc: DrawingDocument, simulation: SimulationDerivedState, fn: RelayFunction): RelaySettings | undefined {
+  return (fn.blockedByRelayIds ?? []).map((id) => doc.relays.find((relay) => relay.id === id)).find((relay): relay is RelaySettings => Boolean(relay?.enabled && relayFunctions(relay).some((other) => other.enabled && isCurrentFunction(other.type) && measuredCurrent(doc, simulation, relay, other) >= functionSettingA(relay, other))));
 }
 
 /** What each current function of a relay measures and how long it would take to operate, from the same code that trips. */
 export function currentFunctionTimings(doc: DrawingDocument, simulation: SimulationDerivedState, relay: RelaySettings): FunctionTiming[] {
   if (!relay.enabled) return [];
   return relayFunctions(relay).filter((fn) => fn.enabled && isCurrentFunction(fn.type)).map((fn) => {
-    const measuredA = fn.type.includes('earth') ? maxZoneResidual(doc, simulation, relay) : maxZoneCurrent(doc, simulation, relay, fn);
+    const measuredA = measuredCurrent(doc, simulation, relay, fn);
     const settingA = functionSettingA(relay, fn);
-    return { relayId: relay.id, functionId: fn.id, type: fn.type, measuredA, settingA, operatingTimeMs: operatingTimeMs(fn, measuredA, settingA) };
+    const time = operatingTimeMs(fn, measuredA, settingA);
+    const blockedBy = time !== undefined ? blockingRelay(doc, simulation, fn) : undefined;
+    return { relayId: relay.id, functionId: fn.id, type: fn.type, measuredA, settingA, operatingTimeMs: blockedBy ? undefined : time, blockedBy: blockedBy?.id };
   });
 }
 
@@ -288,7 +339,9 @@ function maxZoneThermalState(doc: DrawingDocument, simulation: SimulationDerived
 }
 
 function primaryTripFailed(doc: DrawingDocument, relay: RelaySettings): boolean {
-  return mainTripTargets(relay).some((breakerId) => breakerWillFail(doc, breakerId, relay.id));
+  // Breaker fail protects the local breaker; a remote breaker tripped by intertrip has its own.
+  const remote = intertripTargets(relay);
+  return mainTripTargets(relay).filter((breakerId) => !remote.includes(breakerId)).some((breakerId) => breakerWillFail(doc, breakerId, relay.id));
 }
 
 /**

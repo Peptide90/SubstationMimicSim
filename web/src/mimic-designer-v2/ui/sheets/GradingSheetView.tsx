@@ -4,6 +4,8 @@ import { CURVE_ORDER, CURVES, curveOf, DEFAULT_TMS, functionSettingA, operatingT
 import { relayCtRatio, type GradingAnalysis, type GradingRelay, type HypotheticalFault } from '../../protection/grading';
 import { FAULT_MODEL_NOTE, formatAmps } from '../../simulation/faultLevel';
 import { relayFunctions } from '../../simulation/protection';
+import { expectedInjectionTimeMs } from '../../secondary/commissioning';
+import { useState } from 'react';
 
 type Props = {
   doc: DrawingDocument;
@@ -14,6 +16,9 @@ type Props = {
   onChangeFunction: (relayId: string, functionId: string, patch: Partial<RelayFunction>) => void;
   tier: LearningTier;
   editable: boolean;
+  onToggleLinks: (relayId: string) => void;
+  onInject: (relayId: string, secondaryA: number, element: 'phase' | 'earth') => void;
+  onStopInjection: (relayId: string) => void;
 };
 
 const WIDTH = 760;
@@ -41,7 +46,9 @@ const seconds = (ms?: number) => (ms === undefined ? '—' : `${(ms / 1000).toFi
  * definitions the protection engine trips on, and the fault current is the
  * engine's own fault model, so the chart is what will happen.
  */
-export function GradingSheetView({ doc, number, analysis, study, onStudy, onChangeFunction, tier, editable }: Props) {
+export function GradingSheetView({ doc, number, analysis, study, onStudy, onChangeFunction, tier, editable, onToggleLinks, onInject, onStopInjection }: Props) {
+  const [testCurrent, setTestCurrent] = useState<Record<string, { amps: number; element: 'phase' | 'earth' }>>({});
+  const showCommissioning = isTierAtLeast(tier, 'Engineer');
   const relays = analysis ? [...analysis.relays, ...analysis.elsewhere] : [];
   const faultable = [
     ...doc.objects.busbars.map((item) => ({ id: item.id, name: nameOf(doc, item.id) })),
@@ -163,6 +170,34 @@ export function GradingSheetView({ doc, number, analysis, study, onStudy, onChan
             <strong>{pair.downstream.relay.name} → {pair.upstream.relay.name}</strong>: {pair.marginMs !== undefined ? `margin ${seconds(pair.marginMs)}` : 'no margin to measure'}{pair.problem ? ` — ${pair.problem}` : ` — at least ${seconds(analysis.requiredMarginMs)}, good`}
           </li>)}
         </ul>}
+
+        {showCommissioning && <section className='mimic-v2-commissioning'>
+          <h3>Commissioning · secondary injection</h3>
+          <p>Pull a relay's trip test links before injecting it: with the links in, the injected relay trips its breaker for real.</p>
+          <table className='mimic-v2-grading-table'>
+            <thead><tr><th>Relay</th><th>Trip links</th><th>Inject (secondary)</th><th>Expected</th><th>Last result</th></tr></thead>
+            <tbody>
+              {doc.relays.filter((relay) => relayFunctions(relay).some((fn) => fn.type === 'overcurrent' || fn.type === 'earth-fault')).map((relay) => {
+                const test = testCurrent[relay.id] ?? { amps: 5, element: 'phase' as const };
+                const result = [...doc.operationEvents].reverse().find((event) => event.source === 'relay-test-result' && event.targetObjectId === relay.id);
+                const expected = relay.injection ? expectedInjectionTimeMs(doc, relay) : undefined;
+                return <tr key={relay.id} className={relay.testLinksOpen ? 'links-out' : ''}>
+                  <td>{relay.name}</td>
+                  <td><button type='button' className={`mimic-v2-chip ${relay.testLinksOpen ? 'active' : ''}`} onClick={() => onToggleLinks(relay.id)}>{relay.testLinksOpen ? 'OUT — restore' : 'IN — pull'}</button></td>
+                  <td>{relay.injection
+                    ? <>{relay.injection.secondaryA.toFixed(2)} A {relay.injection.element} · <button type='button' className='mimic-v2-chip' onClick={() => onStopInjection(relay.id)}>Stop</button></>
+                    : <>
+                      <input type='number' min={0.05} step={0.1} aria-label={`${relay.name} injection current`} value={test.amps} onChange={(event) => setTestCurrent({ ...testCurrent, [relay.id]: { ...test, amps: Number(event.target.value) } })} /> A{' '}
+                      <select aria-label={`${relay.name} injection element`} value={test.element} onChange={(event) => setTestCurrent({ ...testCurrent, [relay.id]: { ...test, element: event.target.value as 'phase' | 'earth' } })}><option value='phase'>3-phase</option><option value='earth'>1-phase (earth)</option></select>{' '}
+                      <button type='button' className='mimic-v2-chip' disabled={!(test.amps > 0)} onClick={() => onInject(relay.id, test.amps, test.element)}>Inject</button>
+                    </>}</td>
+                  <td>{relay.injection ? (expected !== undefined ? seconds(expected) : 'will not operate') : '—'}</td>
+                  <td>{result?.message.replace(/^Secondary injection: /, '') ?? '—'}</td>
+                </tr>;
+              })}
+            </tbody>
+          </table>
+        </section>}
 
         <footer className='mimic-v2-grading-notes'>
           <p>Relays are listed nearest the fault first. A grading margin of {seconds(analysis?.requiredMarginMs ?? 300)} covers the downstream breaker opening, relay overshoot and CT and timing errors.</p>

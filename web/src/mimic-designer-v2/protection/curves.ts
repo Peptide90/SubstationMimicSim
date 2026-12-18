@@ -1,4 +1,4 @@
-import type { RelayCurveType, RelayFunction, RelaySettings } from '../drawing/model';
+import type { DrawingDocument, RelayCurveType, RelayFunction, RelaySettings } from '../drawing/model';
 
 /**
  * Time–current characteristics. The same definitions drive trip timing in the
@@ -79,4 +79,12 @@ export function describeSetting(relay: RelaySettings, fn: RelayFunction, ctRatio
   const secondary = toSecondary(setting, ctRatio);
   const timing = fn.instantaneous ? 'instantaneous' : curveOf(fn) === 'DT' ? `${(fn.timeDelayMs / 1000).toFixed(2)} s DT` : `${CURVES[curveOf(fn)].short} TMS ${(fn.tms ?? DEFAULT_TMS).toFixed(3)}`;
   return `Is ${Math.round(setting)} A${secondary !== undefined ? ` (${secondary.toFixed(2)} A sec at ${ctRatio})` : ''}, ${timing}`;
+}
+
+/** The relay's CT ratio: a ratio on its current input, else the CT symbol it reads. */
+export function relayCtRatio(doc: DrawingDocument, relayId: string): string | undefined {
+  const relay = doc.relays.find((item) => item.id === relayId);
+  const input = relay?.inputs?.find((item) => item.quantity === 'current' || item.quantity === 'earth-residual-current');
+  if (input?.ctRatio) return input.ctRatio;
+  return input?.sourceObjectId ? doc.objects.symbols.find((item) => item.id === input.sourceObjectId)?.engineering?.ctRatio : undefined;
 }

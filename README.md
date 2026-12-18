@@ -61,6 +61,17 @@ in any of them.
   Local, interlocking supply lost, interlock defeated
 - Protection runs in real time while the simulation runs or a lesson is loaded
 
+**Protection in depth**
+- Fault current from source fault levels and plant impedances (per unit, through
+  transformers), so overcurrent relays trip on faults and earth fault relays on residual
+- IEC inverse and definite-time curves with TMS and CT ratios; the same curves time the
+  trips and draw the time–current grading sheet
+- Grading sheet: place a study fault anywhere, see each relay's operating point and margin,
+  edit settings, and get discrimination problems flagged
+- Intertrip with a failable signalling channel, lockout (86), blocking schemes
+- Commissioning: trip test links and secondary injection, which trips the breaker for real if
+  the links were left in
+
 **Authoring**
 - In-app scenario editor with live validation, "try it" as a learner, and shareable
   lesson-pack files
@@ -78,7 +89,8 @@ Tracked in [docs/PLATFORM-PLAN.md](docs/PLATFORM-PLAN.md):
 - Trip and close circuits use a generic standard scheme until real scheme drawings replace
   it; there is no DC distribution sheet yet (one battery, one MCB per circuit)
 - Interlocks are electrical permissives with override keys; trapped-key schemes are not modelled
-- Overcurrent relays cannot yet trip on faults, because faults do not raise current
+- Fault current is a teaching approximation (sources add independently, sequence
+  impedances equal); no distance, directional or auto-reclose protection yet
 - Animation has no camera or annotation keyframes
 - Timed scenario events are not yet editable in the scenario editor
 

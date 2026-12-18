@@ -36,6 +36,7 @@ export function standingConditions(doc: DrawingDocument): StandingCondition[] {
       const evaluation = evaluateCircuit(doc, circuit, {}, model);
       if (!evaluation.supplied) conditions.push({ id: `close-supply:${circuit.id}`, priority: 3, text: `CLOSE SUPPLY FAIL — ${name(breaker.id)}`, objectId: breaker.id });
     }
+    if (breaker.operation?.lockout) conditions.push({ id: `lockout:${breaker.id}`, priority: 1, text: `${name(breaker.id)} LOCKED OUT (86) — reset before closing`, objectId: breaker.id });
     const lr = model.switches.find((item) => item.breakerId === breaker.id);
     if (lr?.position === 'local') conditions.push({ id: `local:${lr.id}`, priority: 3, text: `${name(breaker.id)} IN LOCAL — remote control blocked`, objectId: breaker.id });
   }
@@ -43,6 +44,12 @@ export function standingConditions(doc: DrawingDocument): StandingCondition[] {
   if (interlockMcb && !interlockMcb.closed) conditions.push({ id: 'interlock-supply', priority: 2, text: 'INTERLOCKING SUPPLY FAIL — all disconnectors and earth switches held' });
   for (const objectId of model.overrides ?? []) {
     conditions.push({ id: `override:${objectId}`, priority: 2, text: `INTERLOCK DEFEATED — ${name(objectId)}`, objectId });
+  }
+  for (const relay of doc.relays) {
+    if (relay.testLinksOpen) conditions.push({ id: `test-links:${relay.id}`, priority: 2, text: `PROTECTION OUT OF SERVICE — ${relay.name}: trip test links pulled`, objectId: relay.tripTargetBreakerIds[0] });
+  }
+  for (const relayId of model.failedChannels ?? []) {
+    conditions.push({ id: `channel:${relayId}`, priority: 2, text: `INTERTRIP CHANNEL FAIL — ${doc.relays.find((relay) => relay.id === relayId)?.name ?? relayId}` });
   }
   return conditions;
 }

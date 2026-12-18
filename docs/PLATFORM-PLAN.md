@@ -291,7 +291,7 @@ while the simulation runs or a scenario is loaded, and a step that changes nothi
 same document, so it costs no re-render. Lessons can now switch between Operate and Protect,
 so a lesson can start in the control room and end on a sheet.
 
-### Phase E — Protection in depth (L)
+### Phase E — Protection in depth (L) — **done** (items 1, 3–6; item 2 in part)
 
 The tiered protection ladder from decision 5.1, now on a model that can carry it.
 
@@ -308,6 +308,56 @@ The tiered protection ladder from decision 5.1, now on a model that can carry it
 6. Commissioning tier: test links, secondary injection, isolating a relay for testing.
 
 **Exit:** the same fault, viewed at all five tiers, gives five true explanations at five depths.
+
+*Delivered:*
+
+1. **Fault current** (`simulation/faultLevel.ts`). Per unit on a 100 MVA base: each source is
+   1 pu behind the impedance its fault level sets (editable, defaulting by voltage — 3500 MVA
+   at 132 kV, 1000 MVA at 33 kV); transformers add their percent impedance on their rating;
+   conductors add any impedance entered on them. Each source's contribution follows its
+   lowest-impedance closed path to the fault, and contributions add. Phase-to-phase faults
+   draw √3/2 of the three-phase current, earth faults carry residual current, fault
+   resistance is in series (a high-impedance fault defaults to 150 Ω). The simplifications —
+   sources added independently, sequence impedances equal, load ignored during a fault — are
+   stated on every surface that shows a fault current. The inspector shows fault current at
+   and through the selected plant from Apprentice up. Overcurrent relays now trip on faults;
+   earth fault relays time on residual current, so balanced load never picks them up, and a
+   fault on dead plant draws nothing and trips nothing.
+2. **CT ratios** convert settings to secondary amps on the sheets and the injection test.
+   Not yet done: CT cores as separate objects, CT saturation, VT secondaries as circuits.
+3. **Curves.** IEC standard, very, extremely and long-time inverse with TMS, definite time
+   and instantaneous elements (`protection/curves.ts`), used by the engine to time trips and
+   by the sheet to draw them — the same functions, so the drawing cannot disagree with the
+   trip.
+4. **Grading** (`protection/grading.ts`, Protect › Time–current grading). Place a study
+   fault anywhere (the drawing is not changed) or use the fault on the drawing; the relays are
+   ordered from the fault back to the source, with their curves, the fault current, each
+   operating point and the margin between each pair. Margins under 0.3 s and lost
+   discrimination are flagged in words. Settings are edited on the sheet from Apprentice.
+5. **Schemes as contacts.** Intertrip (85): a relay output to a remote breaker becomes an
+   intertrip receive contact on that breaker's trip circuit, behind a signalling channel that
+   can fail (standing alarm; the sheet shows CHANNEL FAIL and restores it). Lockout (86): an
+   apply-lockout output locks the breaker out when it trips, which the close circuit's 86
+   contact and the engine both respect. Blocking: a relay element can name relays that block
+   it while they see a fault — the blocked busbar scheme example clears busbar faults in
+   0.1 s and leaves feeder faults to the feeder. Breaker fail no longer starts for a remote
+   breaker the relay intertrips.
+6. **Commissioning.** Every local relay trip passes a trip test link (TB / -XB). Pulling the
+   links takes the relay's trips, intertrips and breaker-fail start out of service (standing
+   alarm). Secondary injection, on the grading sheet from Engineer up, replaces the CTs with a
+   test set: three-phase injection reaches the phase elements, single-phase the earth element
+   too; the relay times on its curve, the result is logged, and with the links left in the
+   injected relay trips its breaker for real.
+
+New examples: graded 33 kV incomer and feeder; transformer intertrip and lockout; blocked
+busbar protection. New lessons: **Grade the incomer** (graded on the settings: line-end phase
+and earth faults must discriminate, busbar faults must still clear within 1 s), **The
+intertrip that did not arrive** (control room; the backup clears late; restore the channel),
+and **Injection test without tripping the feeder** (fails if the injection trips the breaker).
+
+Not yet done: distance protection, directional elements using VTs, auto-reclose, CT
+saturation, and five-tier narratives of the same fault (the exit criterion is met for the
+trip itself by the existing trip narrative, but not yet for grading).
 
 ### Phase F — Control and SCADA (M)
 
@@ -468,5 +518,6 @@ The setting is saved with the drawing, alongside the primary labelling scheme.
 - **Key interlocks.** Phase C shipped override keys and electrical interlocks only. Keys that
   physically move between locks (trapped-key schemes) teach more and cost more; deferred
   until a lesson needs them.
-- **Intertrips between substations (Phase E).** Real intertrips run between sites. Does a
-  document need to hold two substations, or is a remote end represented as an interface?
+- **Intertrips between substations.** Phase E draws the remote breaker on the same drawing,
+  with the channel between them as a failable element. A document holding two named sites
+  is still open, if lessons need it.

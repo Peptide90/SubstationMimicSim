@@ -8,6 +8,7 @@ import type {
   LocalRemoteSwitch,
   RelaySettings,
   Rung,
+  RungContact,
   SecondaryCircuit,
   SecondaryMcb,
   SecondaryModel
@@ -95,6 +96,11 @@ export function mainTripTargets(relay: RelaySettings): string[] {
   return relay.tripTargetBreakerIds;
 }
 
+/** Breakers a relay trips over an intertrip channel (85) rather than with its own contacts. */
+export function intertripTargets(relay: RelaySettings): string[] {
+  return (relay.outputActions ?? []).filter((output) => output.targetType === 'intertrip-target' && output.action === 'trip-open-breaker' && output.targetObjectId).map((output) => output.targetObjectId!);
+}
+
 function relaysBackupTripping(doc: DrawingDocument, breakerId: string): RelaySettings[] {
   return doc.relays.filter((relay) => relay.breakerFailEnabled && relay.backupTripTargetBreakerIds.includes(breakerId));
 }
@@ -110,14 +116,21 @@ function generatedCircuits(doc: DrawingDocument, breaker: ElectricalSymbol): Sec
   const relayRungs: Rung[] = [
     ...relaysTripping(doc, cb).map((relay) => ({ relay, path: 'main' as const })),
     ...relaysBackupTripping(doc, cb).map((relay) => ({ relay, path: 'backup' as const }))
-  ].map(({ relay, path }) => ({
-    id: `${cb}-trip-${path}-${relay.id}`,
-    contacts: [
-      { id: `${cb}-trip-${path}-${relay.id}-contact`, source: { kind: 'relay-trip', relayId: relay.id, path } },
-      { id: `${cb}-trip-${path}-${relay.id}-52a`, source: aux('a') }
-    ],
-    coil: tripCoil
-  }));
+  ].map(({ relay, path }) => {
+    // A trip sent from another relay arrives over a signalling channel, not on a local contact.
+    const remote = path === 'main' && intertripTargets(relay).includes(cb);
+    const contacts: RungContact[] = remote
+      ? [{ id: `${cb}-trip-intertrip-${relay.id}-85`, source: { kind: 'intertrip-receive', relayId: relay.id } }]
+      : [
+        { id: `${cb}-trip-${path}-${relay.id}-contact`, source: { kind: 'relay-trip', relayId: relay.id, path } },
+        { id: `${cb}-trip-${path}-${relay.id}-link`, source: { kind: 'test-link', relayId: relay.id } }
+      ];
+    return {
+      id: `${cb}-trip-${remote ? 'intertrip' : path}-${relay.id}`,
+      contacts: [...contacts, { id: `${cb}-trip-${remote ? 'intertrip' : path}-${relay.id}-52a`, source: aux('a') }],
+      coil: tripCoil
+    };
+  });
   const commandRung = (kind: 'trip' | 'close', location: ControlLocation): Rung => ({
     id: `${cb}-${kind}-${location}`,
     contacts: [
@@ -194,7 +207,9 @@ export function resolveSecondary(doc: DrawingDocument): SecondaryModel {
   }
   const symbolIds = new Set(doc.objects.symbols.map((symbol) => symbol.id));
   const overrides = (stored?.overrides ?? []).filter((id) => symbolIds.has(id));
-  return { supplies: resolvedSupplies, mcbs: [...mcbs.values()], switches: [...switches.values()], circuits, overrides };
+  const relayIds = new Set(doc.relays.map((relay) => relay.id));
+  const failedChannels = (stored?.failedChannels ?? []).filter((id) => relayIds.has(id));
+  return { supplies: resolvedSupplies, mcbs: [...mcbs.values()], switches: [...switches.values()], circuits, overrides, failedChannels };
 }
 
 // ---------------------------------------------------------------------------
@@ -224,6 +239,15 @@ function contactConducts(doc: DrawingDocument, model: SecondaryModel, source: Co
       return Boolean(context.liveObjectIds) && !context.liveObjectIds!.has(source.vtId);
     case 'interlock-override':
       return Boolean(model.overrides?.includes(source.objectId));
+    case 'test-link':
+      return !doc.relays.find((item) => item.id === source.relayId)?.testLinksOpen;
+    case 'intertrip-receive': {
+      if (model.failedChannels?.includes(source.relayId)) return false;
+      if (context.forceRelayTrip?.includes(source.relayId)) return true;
+      const relay = doc.relays.find((item) => item.id === source.relayId);
+      // The send end keys the channel through the relay's own test links.
+      return Boolean(relay?.enabled && relay.state === 'tripped' && !relay.testLinksOpen);
+    }
   }
 }
 
@@ -262,7 +286,7 @@ export function relayTripReachesCoil(doc: DrawingDocument, breakerId: string, re
   if (!breaker || breaker.operation?.switchState !== 'closed' || breaker.operation?.tripped) return true;
   return circuitsFor(model, breakerId, 'trip').some((circuit) => {
     const evaluation = evaluateCircuit(doc, circuit, { forceRelayTrip: [relayId] }, model);
-    return evaluation.rungs.some((rung, index) => rung.energised && circuit.rungs[index].contacts.some((contact) => contact.source.kind === 'relay-trip' && contact.source.relayId === relayId));
+    return evaluation.rungs.some((rung, index) => rung.energised && circuit.rungs[index].contacts.some((contact) => (contact.source.kind === 'relay-trip' || contact.source.kind === 'intertrip-receive') && contact.source.relayId === relayId));
   });
 }
 
@@ -280,6 +304,8 @@ export function describeContact(doc: DrawingDocument, model: SecondaryModel, sou
     case 'lockout': return `${name(source.objectId)} lockout (86) contact`;
     case 'voltage-absent': return `${name(source.vtId)} dead-line check`;
     case 'interlock-override': return `${name(source.objectId)} interlock override key`;
+    case 'test-link': return `${doc.relays.find((relay) => relay.id === source.relayId)?.name ?? source.relayId} trip test links`;
+    case 'intertrip-receive': return `intertrip receive from ${doc.relays.find((relay) => relay.id === source.relayId)?.name ?? source.relayId}`;
   }
 }
 
@@ -341,6 +367,20 @@ export function setInterlockOverride(doc: DrawingDocument, objectId: string, def
     if (defeated) current.add(objectId); else current.delete(objectId);
     return { ...model, overrides: current.size ? [...current] : undefined };
   });
+}
+
+/** Fail or restore a relay's intertrip signalling channel. */
+export function setChannelFailed(doc: DrawingDocument, relayId: string, failed: boolean): DrawingDocument {
+  return withStored(doc, (model) => {
+    const current = new Set(model.failedChannels ?? []);
+    if (failed) current.add(relayId); else current.delete(relayId);
+    return { ...model, failedChannels: current.size ? [...current] : undefined };
+  });
+}
+
+/** Pull or restore a relay's trip test links. */
+export function setTestLinks(doc: DrawingDocument, relayId: string, open: boolean): DrawingDocument {
+  return { ...doc, relays: doc.relays.map((relay) => (relay.id === relayId ? { ...relay, testLinksOpen: open || undefined } : relay)) };
 }
 
 export function setSupplyHealthy(doc: DrawingDocument, supplyId: string, healthy: boolean): DrawingDocument {

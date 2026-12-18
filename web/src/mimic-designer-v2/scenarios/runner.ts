@@ -105,6 +105,7 @@ export function evaluateScenario(doc: DrawingDocument, inputScenario: ScenarioDe
     Boolean(failureRules.requireNoLiveEarthConflict && liveEarthConflict) ||
     Boolean(failureRules.requireVoltageSegregation && (operation.voltageConflictNodeIds.size > 0 || operation.voltageConflictBranchIds.size > 0)) ||
     Boolean(failureRules.requireNoDamagedEquipment && damaged) ||
+    Boolean(failureRules.requireNoTestTrip && eventsSinceReset(doc).some((event) => event.source === 'injection-trip')) ||
     (failureRules.maxWrongOperations !== undefined && wrongOperations > failureRules.maxWrongOperations) ||
     Boolean(failureRules.timeLimitMs && (scenario.elapsedMs ?? 0) > failureRules.timeLimitMs);
   const success =
@@ -274,6 +275,14 @@ function evaluateObjective(objective: ScenarioObjective, doc: DrawingDocument, o
     const clearanceMs = analysis?.firstToOperate?.timing?.operatingTimeMs;
     const fastEnough = objective.maxClearanceMs === undefined || (clearanceMs !== undefined && clearanceMs <= objective.maxClearanceMs);
     return { ...objective, completed: Boolean(analysis?.discriminates && fastEnough) };
+  }
+  if (objective.type === 'test-relay') {
+    return { ...objective, completed: eventsSinceReset(doc).some((event) => event.source === 'relay-test-result' && event.targetObjectId === targetId) };
+  }
+  if (objective.type === 'relay-in-service') {
+    const relay = doc.relays.find((item) => item.id === targetId);
+    const channelHealthy = !doc.secondary?.failedChannels?.includes(targetId ?? '');
+    return { ...objective, completed: Boolean(relay && relay.enabled && !relay.testLinksOpen && !relay.injection && channelHealthy) };
   }
   if (objective.type === 'identify-faulty-interlock') {
     return { ...objective, completed: eventsSinceReset(doc).some((event) => event.source === 'interlock-report' && event.targetObjectId === targetId) };

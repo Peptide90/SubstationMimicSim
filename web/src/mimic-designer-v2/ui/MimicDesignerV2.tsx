@@ -62,6 +62,7 @@ import { SwitchingSheetPanel } from './panels/SwitchingSheetPanel';
 import { AlarmList, ControlPanel, ControlRoomStatusBar } from './panels/ControlRoom';
 import { ProtectionSheet } from './sheets/ProtectionSheet';
 import { GradingSheetView } from './sheets/GradingSheetView';
+import { startInjection, stopInjection, toggleChannel, toggleTestLinks } from '../secondary/commissioning';
 import { analyseGrading, updateRelayFunction, type HypotheticalFault } from '../protection/grading';
 import type { RelayFunction as RelayFunctionSettings } from '../drawing/model';
 import { issueBreakerCommand } from '../secondary/commands';
@@ -871,6 +872,16 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
     setActiveScenarioPackage({ ...pkg, scenario: evaluated.scenario, drawing: evaluated.doc });
     openScenarioOutcome(evaluated);
   };
+  /** Test links and injection change the protection in service: checked against a lesson as an operation would be. */
+  const commitCommissioning = (next: DrawingDocument) => {
+    setLastOperationReason(next.operationEvents.at(-1)?.message ?? '');
+    const pkg = activeScenarioPackage;
+    if (!pkg || next.activeScenarioId !== pkg.scenario.id) return commit(next);
+    const evaluated = evaluateScenario(next, pkg.scenario);
+    commit(evaluated.doc);
+    setActiveScenarioPackage({ ...pkg, scenario: evaluated.scenario, drawing: evaluated.doc });
+    openScenarioOutcome(evaluated);
+  };
   const selectedInterlock = useMemo(() => (protectSheet.id === 'interlocking' && selected.length === 1 ? resolveInterlocks(doc, topology).find((circuit) => circuit.objectId === selected[0]) : undefined), [protectSheet.id, selected, doc, topology]);
   const openSheet = (id: string) => { setActiveSheetId(id); setSelectedSheetBlock(undefined); };
   const onLadderAction = (action: ElementAction) => {
@@ -888,6 +899,8 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
       if (activeScenarioPackage) recordScenarioAction(nextDoc, activeScenarioPackage.scenario, defeated);
       return;
     }
+    if (action.kind === 'toggle-test-link') return commitCommissioning(toggleTestLinks(doc, action.relayId));
+    if (action.kind === 'toggle-channel') return commitCommissioning(toggleChannel(doc, action.relayId, !resolveSecondary(doc).failedChannels?.includes(action.relayId)));
     const breaker = doc.objects.symbols.find((symbol) => symbol.id === action.breakerId);
     if (breaker) setLastOperationReason(operateSymbol(breaker, { location: action.location, command: action.command }));
   };
@@ -2327,6 +2340,9 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
         onChangeFunction={changeRelayFunction}
         tier={learningTier}
         editable={isTierAtLeast(learningTier, 'Apprentice')}
+        onToggleLinks={(relayId) => commitCommissioning(toggleTestLinks(doc, relayId))}
+        onInject={(relayId, amps, element) => commitCommissioning(startInjection(doc, relayId, amps, element))}
+        onStopInjection={(relayId) => commitCommissioning(stopInjection(doc, relayId))}
       />}
       {showingSheet && !ladderSheet && protectSheet.id !== 'grading' && <ProtectionSheet diagram={protectionDiagram} site={doc.name} tier={learningTier} selectedBlockId={selectedSheetBlock?.id} onSelectBlock={selectSheetBlock} />}
       {showingSheet ? null : scenarioSelectorOnly ? <div className='mimic-v2-canvas mimic-v2-canvas-empty' /> : <svg ref={svgRef} className='mimic-v2-canvas' onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp} onDoubleClick={() => finishPath()} onContextMenu={(event) => { event.preventDefault(); setDraftPath([]); setCursorPoint(null); }}>

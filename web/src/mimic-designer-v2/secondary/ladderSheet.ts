@@ -17,7 +17,9 @@ import type { TopologyGraph } from '../topology/types';
 export type ElementAction =
   | { kind: 'toggle-local-remote'; switchId: string }
   | { kind: 'command'; breakerId: string; command: BreakerCommand; location: ControlLocation }
-  | { kind: 'toggle-override'; objectId: string };
+  | { kind: 'toggle-override'; objectId: string }
+  | { kind: 'toggle-test-link'; relayId: string }
+  | { kind: 'toggle-channel'; relayId: string };
 
 export interface SheetElement {
   id: string;
@@ -79,6 +81,8 @@ function roleFor(doc: DrawingDocument, source: ContactSource): { role: CircuitRo
     case 'lockout': return { role: 'lockout-contact', normally: 'closed' };
     case 'voltage-absent': return { role: 'voltage-absent', normally: 'closed' };
     case 'interlock-override': return { role: 'interlock-override', normally: 'open' };
+    case 'test-link': return { role: 'test-link', normally: 'closed' };
+    case 'intertrip-receive': return { role: 'intertrip-receive', normally: 'open' };
   }
 }
 
@@ -103,6 +107,11 @@ function detailFor({ doc, tier }: SheetContext, source: ContactSource): string |
     case 'lockout': return symbolName(doc, source.objectId);
     case 'voltage-absent': return `${symbolName(doc, source.vtId)} no volts`;
     case 'interlock-override': return 'key in = defeated';
+    case 'test-link': return doc.relays.find((item) => item.id === source.relayId)?.testLinksOpen ? 'links OUT for test' : 'links in';
+    case 'intertrip-receive': {
+      const relay = doc.relays.find((item) => item.id === source.relayId)?.name ?? source.relayId;
+      return resolveSecondary(doc).failedChannels?.includes(source.relayId) ? 'CHANNEL FAIL' : `from ${relay}`;
+    }
   }
 }
 
@@ -110,6 +119,8 @@ function actionFor(circuit: SecondaryCircuit, source: ContactSource): ElementAct
   if (source.kind === 'local-remote') return { kind: 'toggle-local-remote', switchId: source.switchId };
   if (source.kind === 'command') return { kind: 'command', breakerId: circuit.objectId, command: source.command, location: source.location };
   if (source.kind === 'interlock-override') return { kind: 'toggle-override', objectId: source.objectId };
+  if (source.kind === 'test-link') return { kind: 'toggle-test-link', relayId: source.relayId };
+  if (source.kind === 'intertrip-receive') return { kind: 'toggle-channel', relayId: source.relayId };
   return undefined;
 }
 

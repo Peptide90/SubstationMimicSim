@@ -397,6 +397,7 @@ function migrateSecondary(input?: Partial<SecondaryModel>): SecondaryModel | und
       const { breakerId, ...rest } = circuit as SecondaryCircuit & { breakerId?: string };
       return { ...rest, objectId: rest.objectId ?? breakerId ?? '', rungs: rest.rungs ?? [] };
     }),
-    overrides: input.overrides?.length ? [...input.overrides] : undefined
+    overrides: input.overrides?.length ? [...input.overrides] : undefined,
+    failedChannels: input.failedChannels?.length ? [...input.failedChannels] : undefined
   };
 }

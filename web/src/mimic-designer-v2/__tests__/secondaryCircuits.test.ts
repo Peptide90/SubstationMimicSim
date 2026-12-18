@@ -204,8 +204,8 @@ describe('trip and close sheets', () => {
     const sheet = buildLadderSheet(doc, 'ex-bf-cb', 'Apprentice', 'ansi')!;
     const trip = sheet.circuits.find((circuit) => circuit.kind === 'trip')!;
     const relayRung = trip.rungs.find((rung) => rung.elements.some((element) => element.role === 'relay-trip-contact'))!;
-    // Relay contact is live but open; the 52a beyond it is not reached.
-    expect(relayRung.elements.map((element) => [element.code, element.live, element.conducts])).toEqual([['94', true, false], ['52a', false, true]]);
+    // Relay contact is live but open; the test link and 52a beyond it are not reached.
+    expect(relayRung.elements.map((element) => [element.code, element.live, element.conducts])).toEqual([['94', true, false], ['TB', false, true], ['52a', false, true]]);
     expect(relayRung.coil).toMatchObject({ code: '52TC', energised: false });
 
     const dead = buildLadderSheet(setMcbClosed(doc, secondaryIds.tripMcb('ex-bf-cb'), false), 'ex-bf-cb')!;
