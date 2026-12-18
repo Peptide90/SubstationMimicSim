@@ -21,7 +21,8 @@ export function createFault(
     type: displayType,
     persistent: !transient,
     durationMs: transient ? 1000 : undefined,
-    resistanceOhms: type === 'high-impedance' ? 10 : 0,
+    // A fallen conductor on dry ground: the fault current is limited by the ground, not the system.
+    resistanceOhms: type === 'high-impedance' ? 150 : 0,
     active: true,
     label: faultDisplayLabel(displayType, transient),
     createdAt: now
@@ -41,6 +42,7 @@ function phasesForFault(type: FaultType): Phase[] {
   if (type === 'B-C') return ['B', 'C'];
   if (type === 'C-A') return ['C', 'A'];
   if (type === 'phase-to-phase') return ['A', 'B'];
+  if (type === 'high-impedance' || type === 'phase-to-earth') return ['A'];
   return phasesAll;
 }
 

@@ -91,6 +91,7 @@ export type RelayFunctionType =
   | 'breaker-fail'
   | 'intertrip'
   | 'trip-circuit-supervision';
+export type RelayCurveType = 'DT' | 'IEC-SI' | 'IEC-VI' | 'IEC-EI' | 'IEC-LTI';
 export type RelayFunctionState = 'inactive' | 'picked-up' | 'timing' | 'tripped' | 'reset';
 export type RelayLogicCondition = 'any-phase' | 'all-phases' | 'selected-phase' | 'residual-earth' | 'differential-between-inputs';
 export type RelayOutputTargetType = 'circuit-breaker' | 'disconnector' | 'source' | 'alarm' | 'lockout' | 'intertrip-target' | 'event-log';
@@ -221,6 +222,10 @@ export interface RelayFunction {
   resetThreshold?: number;
   timeDelayMs: number;
   instantaneous: boolean;
+  /** Time–current characteristic for current functions. Absent → definite time (timeDelayMs). */
+  curve?: RelayCurveType;
+  /** Time multiplier setting for inverse curves. */
+  tms?: number;
   phases: Phase[];
   requiredInputType?: RelayMeasuredQuantity;
   logic: RelayLogicCondition;
@@ -287,6 +292,8 @@ export interface ScenarioObjective {
     | 'identify-hot-joint'
     /** Report the device whose interlock is miswired, from the interlocking sheet. */
     | 'identify-faulty-interlock'
+    /** The relays discriminate, with margin, for a study fault of faultType on targetObjectId. */
+    | 'achieve-grading'
     | 'explain-protection-trip'
     | 'maintain-no-live-earth-conflict'
     // Build objectives: grade constructing a drawing, not just operating one.
@@ -310,6 +317,10 @@ export interface ScenarioObjective {
   isolationKind?: IsolationKind;
   /** Switching sheet that complete-switching-sheet grades. */
   sheetId?: string;
+  /** Fault studied by achieve-grading. Defaults to three-phase. */
+  faultType?: FaultType;
+  /** achieve-grading: the fault must also be cleared within this time. */
+  maxClearanceMs?: number;
   /**
    * Once achieved, stays achieved. Lets a scenario grade a sequence — energise,
    * then isolate — where both states can never hold at the same moment.
@@ -595,6 +606,11 @@ export interface ElectricalSymbol extends BaseDrawingObject {
     insulationType?: string;
     bp109?: Bp109LabelHints & { circuitType?: string };
     busbarRole?: BusbarRole;
+    /** Source: three-phase fault level at its terminals, MVA. Sets the source impedance. */
+    faultLevelMva?: number;
+    /** Transformer: rating, MVA, and impedance, percent on that rating. */
+    ratingMva?: number;
+    impedancePercent?: number;
   };
 }
 

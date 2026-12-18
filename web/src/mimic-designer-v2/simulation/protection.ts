@@ -1,6 +1,7 @@
 import type { DrawingDocument, ElectricalSymbol, FaultMetadata, RelayFunction, RelayOutputAction, RelaySettings } from '../drawing/model';
 import type { SimulationDerivedState } from './powerFlow';
 import { mainTripTargets, relayTripReachesCoil } from '../secondary/ladder';
+import { functionSettingA, INSTANTANEOUS_MS, isCurrentFunction, operatingTimeMs } from '../protection/curves';
 
 const earthFaultTypes = new Set(['phase-to-earth', 'A-E', 'B-E', 'C-E', 'A-B-C-E', 'persistent', 'transient', 'high-impedance']);
 
@@ -116,7 +117,7 @@ export function applyRelayProtectionStep(doc: DrawingDocument, simulation: Simul
   };
 }
 
-function relayFunctions(relay: RelaySettings): RelayFunction[] {
+export function relayFunctions(relay: RelaySettings): RelayFunction[] {
   return relay.functions?.length ? relay.functions : [{
     id: `${relay.id}-fn-${relay.type}`,
     type: relay.type,
@@ -143,25 +144,32 @@ function relayOutputs(relay: RelaySettings): RelayOutputAction[] {
 }
 
 function evaluateRelayFunction(doc: DrawingDocument, simulation: SimulationDerivedState, relay: RelaySettings, fn: RelayFunction, now: number, fallbackPickedUpAt?: number) {
-  if (!relay.enabled || !fn.enabled) return { pickedUp: false, tripped: false };
-  const fault = faultInRelayZone(doc, relay);
-  const maxCurrent = maxZoneCurrent(doc, simulation, relay, fn);
+  if (!relay.enabled || !fn.enabled) return { pickedUp: false, tripped: false, reason: undefined as string | undefined, operatingTimeMs: undefined as number | undefined };
+  const fault = faultInRelayZone(doc, relay, simulation);
+  const setting = functionSettingA(relay, fn);
+  const pickedUpAt = fn.pickedUpAt ? Date.parse(fn.pickedUpAt) : fallbackPickedUpAt ?? now;
+  const timed = (pickedUp: boolean, delayMs: number | undefined) => ({
+    pickedUp,
+    tripped: pickedUp && delayMs !== undefined && now - pickedUpAt >= delayMs,
+    operatingTimeMs: pickedUp ? delayMs : undefined,
+    reason: pickedUp ? `${relay.name} ${fn.type} pickup` : undefined
+  });
+  if (isCurrentFunction(fn.type)) {
+    // Phase elements measure phase current; earth elements measure the residual, which balanced load does not produce.
+    const measured = fn.type.includes('earth') ? maxZoneResidual(doc, simulation, relay) : maxZoneCurrent(doc, simulation, relay, fn);
+    const delay = operatingTimeMs(fn, measured, setting);
+    return { ...timed(delay !== undefined, delay), measuredA: measured };
+  }
   const maxVoltage = maxZoneVoltage(doc, simulation, relay, fn);
   const thermalActive = fn.type === 'thermal-overload' && maxZoneThermalState(doc, simulation, relay, fn);
-  const earthPickup = ['earth-fault', 'directional-earth-fault', 'restricted-earth-fault'].includes(fn.type) && Boolean(fault && earthFaultTypes.has(fault.type));
-  const overcurrentPickup = ['overcurrent', 'directional-overcurrent'].includes(fn.type) && maxCurrent >= (fn.pickupThreshold ?? relay.pickupCurrentA);
+  // Unit protection sees an in-zone fault that draws current; restricted earth fault needs it to involve earth.
+  const restrictedEarthPickup = fn.type === 'restricted-earth-fault' && Boolean(fault && earthFaultTypes.has(fault.type));
   const overvoltagePickup = fn.type === 'overvoltage' && maxVoltage >= (fn.pickupThreshold ?? 0);
   const undervoltagePickup = fn.type === 'undervoltage' && maxVoltage > 0 && maxVoltage <= (fn.pickupThreshold ?? 0);
   const differentialPickup = fn.type === 'differential' && Boolean(fault);
   const breakerFailPickup = fn.type === 'breaker-fail' && primaryTripFailed(doc, relay);
-  const pickedUp = overcurrentPickup || earthPickup || overvoltagePickup || undervoltagePickup || thermalActive || differentialPickup || breakerFailPickup;
-  const pickedUpAt = fn.pickedUpAt ? Date.parse(fn.pickedUpAt) : fallbackPickedUpAt ?? now;
-  const tripped = pickedUp && (fn.instantaneous || now - pickedUpAt >= fn.timeDelayMs);
-  return {
-    pickedUp,
-    tripped,
-    reason: pickedUp ? `${relay.name} ${fn.type} pickup` : undefined
-  };
+  const pickedUp = restrictedEarthPickup || overvoltagePickup || undervoltagePickup || thermalActive || differentialPickup || breakerFailPickup;
+  return timed(pickedUp, fn.instantaneous ? INSTANTANEOUS_MS : fn.timeDelayMs);
 }
 
 function applyRelayOutput(doc: DrawingDocument, relay: RelaySettings, action: RelayOutputAction, openedBreakers: Set<string>, failedBreakers: Set<string>) {
@@ -202,21 +210,53 @@ export function loadScenario(doc: DrawingDocument, scenarioId: string, now = Dat
   };
 }
 
-function faultInRelayZone(doc: DrawingDocument, relay: RelaySettings): FaultMetadata | undefined {
+export interface FunctionTiming {
+  relayId: string;
+  functionId: string;
+  type: RelayFunction['type'];
+  /** Current the function measures: phase current, or residual for earth elements. Primary amps. */
+  measuredA: number;
+  settingA: number;
+  /** Undefined when the function does not operate. */
+  operatingTimeMs?: number;
+}
+
+/** What each current function of a relay measures and how long it would take to operate, from the same code that trips. */
+export function currentFunctionTimings(doc: DrawingDocument, simulation: SimulationDerivedState, relay: RelaySettings): FunctionTiming[] {
+  if (!relay.enabled) return [];
+  return relayFunctions(relay).filter((fn) => fn.enabled && isCurrentFunction(fn.type)).map((fn) => {
+    const measuredA = fn.type.includes('earth') ? maxZoneResidual(doc, simulation, relay) : maxZoneCurrent(doc, simulation, relay, fn);
+    const settingA = functionSettingA(relay, fn);
+    return { relayId: relay.id, functionId: fn.id, type: fn.type, measuredA, settingA, operatingTimeMs: operatingTimeMs(fn, measuredA, settingA) };
+  });
+}
+
+function faultInRelayZone(doc: DrawingDocument, relay: RelaySettings, simulation?: SimulationDerivedState): FaultMetadata | undefined {
   const zone = relay.zoneId ? doc.protectionZones.find((item) => item.id === relay.zoneId) : undefined;
+  const drawing = simulation ? new Map(simulation.faultLevel.faults.map((result) => [result.faultId, result.currentA])) : undefined;
   return doc.faults.find((fault) => {
     if (!fault.active || !fault.phases.some((phase) => relay.phases.includes(phase))) return false;
+    // A fault on dead plant draws no current, and no relay can see it.
+    if (drawing && !(drawing.get(fault.id)! > 0)) return false;
     if (!zone) return true;
     return Boolean(fault.targetObjectId && zone.assignedObjectIds.includes(fault.targetObjectId));
   });
 }
 
-function maxZoneCurrent(doc: DrawingDocument, simulation: SimulationDerivedState, relay: RelaySettings, fn?: RelayFunction): number {
+/** The objects a relay measures current through: its CT inputs, else its zone, else everything. */
+function measuredObjectIds(doc: DrawingDocument, simulation: SimulationDerivedState, relay: RelaySettings): string[] {
   const zone = relay.zoneId ? doc.protectionZones.find((item) => item.id === relay.zoneId) : undefined;
   const inputObjectIds = relay.inputs?.filter((input) => ['current', 'earth-residual-current', 'differential-current'].includes(input.quantity) && input.sourceObjectId).map((input) => input.sourceObjectId!) ?? [];
-  const objectIds = inputObjectIds.length ? inputObjectIds : zone?.assignedObjectIds ?? [...simulation.objectSummaries.keys()];
+  return inputObjectIds.length ? inputObjectIds : zone?.assignedObjectIds ?? [...simulation.objectSummaries.keys()];
+}
+
+function maxZoneResidual(doc: DrawingDocument, simulation: SimulationDerivedState, relay: RelaySettings): number {
+  return Math.max(...measuredObjectIds(doc, simulation, relay).map((objectId) => simulation.objectSummaries.get(objectId)?.residualA ?? 0), 0);
+}
+
+function maxZoneCurrent(doc: DrawingDocument, simulation: SimulationDerivedState, relay: RelaySettings, fn?: RelayFunction): number {
   return Math.max(
-    ...objectIds.flatMap((objectId) => {
+    ...measuredObjectIds(doc, simulation, relay).flatMap((objectId) => {
       const summary = simulation.objectSummaries.get(objectId);
       return (fn?.phases?.length ? fn.phases : relay.phases).map((phase) => summary?.phases[phase]?.currentA ?? 0);
     }),

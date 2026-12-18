@@ -12,6 +12,7 @@ import type { OperationState } from '../topology/operation';
 import { branchAllowsTraversal } from '../topology/operation';
 import type { ElectricalBranch, TopologyGraph } from '../topology/types';
 import { actsAsPowerLoad, actsAsPowerSource } from './powerRoles';
+import { deriveFaultCurrents, type FaultLevelState } from './faultLevel';
 
 const phaseOrder = ['A', 'B', 'C'] as Phase[];
 const defaultVoltageKv = 132;
@@ -35,6 +36,10 @@ export interface ObjectSimulationSummary {
   phases: Partial<Record<Phase, DerivedPhaseFlow>>;
   imbalance: boolean;
   thermalState: ThermalState;
+  /** Fault current per phase through the object, amps; absent with no fault current. */
+  faultCurrentA?: Partial<Record<Phase, number>>;
+  /** Residual (earth) current, amps. Zero for balanced load and for faults clear of earth. */
+  residualA: number;
 }
 
 export interface ProtectionSimulationState {
@@ -50,6 +55,7 @@ export interface SimulationDerivedState {
   objectSummaries: Map<string, ObjectSimulationSummary>;
   protectionStates: Map<string, ProtectionSimulationState>;
   hotJointTemperatures: Map<string, { phase: Phase; temperatureC: number; state: ThermalState }>;
+  faultLevel: FaultLevelState;
   approximationLabel: string;
 }
 
@@ -75,7 +81,9 @@ export function deriveSimulationState(doc: DrawingDocument, graph: TopologyGraph
       });
   });
 
+  const faultLevel = deriveFaultCurrents(doc, graph);
   const objectSummaries = summarizeObjects(branchFlows);
+  addFaultCurrents(objectSummaries, faultLevel);
   const hotJointTemperatures = deriveHotJointTemperatures(doc, branchFlows);
   const protectionStates = deriveProtectionStates(doc, objectSummaries, hotJointTemperatures);
 
@@ -84,6 +92,7 @@ export function deriveSimulationState(doc: DrawingDocument, graph: TopologyGraph
     objectSummaries,
     hotJointTemperatures,
     protectionStates,
+    faultLevel,
     approximationLabel: 'Teaching approximation: not an industrial load-flow engine'
   };
 }
@@ -335,9 +344,31 @@ function summarizeObjects(branchFlows: Map<string, BranchSimulationState>): Map<
       aggregate,
       phases,
       imbalance: maxMw - minMw > Math.max(0.1, maxMw * 0.1),
-      thermalState: thermalStateForTemperature(aggregate.temperatureC)
+      thermalState: thermalStateForTemperature(aggregate.temperatureC),
+      residualA: 0
     }];
   }));
+}
+
+/** A fault's current flows through the plant between the sources and the fault, on top of (in practice, swamping) the load. */
+function addFaultCurrents(summaries: Map<string, ObjectSimulationSummary>, faultLevel: FaultLevelState) {
+  faultLevel.objects.forEach((fault, objectId) => {
+    const summary = summaries.get(objectId) ?? { objectId, aggregate: {}, phases: {}, imbalance: false, thermalState: 'normal' as ThermalState, residualA: 0 };
+    const phases = { ...summary.phases };
+    (Object.entries(fault.phases) as [Phase, number][]).forEach(([phase, amps]) => {
+      const existing = phases[phase];
+      phases[phase] = { ...(existing ?? { phase, direction: 'forward', teachingApproximation: true }), phase, currentA: (existing?.currentA ?? 0) + amps } as DerivedPhaseFlow;
+    });
+    const total = Object.values(phases).reduce((sum, value) => sum + (value?.currentA ?? 0), 0);
+    summaries.set(objectId, {
+      ...summary,
+      phases,
+      aggregate: { ...summary.aggregate, currentA: total },
+      imbalance: true,
+      faultCurrentA: fault.phases,
+      residualA: fault.residualA
+    });
+  });
 }
 
 function deriveHotJointTemperatures(doc: DrawingDocument, branchFlows: Map<string, BranchSimulationState>) {

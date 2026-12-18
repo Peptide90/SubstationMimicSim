@@ -1,4 +1,4 @@
-import type { BusbarSegment, ConductorPath, DrawingDocument, ElectricalSymbol, FaultMetadata, HotJointMetadata, Phase, Point, ProtectionElement, ProtectionZone, RelaySettings } from '../drawing/model';
+import type { BusbarSegment, ConductorPath, DrawingDocument, ElectricalSymbol, FaultMetadata, HotJointMetadata, Phase, Point, ProtectionElement, ProtectionZone, RelayCurveType, RelaySettings } from '../drawing/model';
 import { MIMIC_DESIGNER_V2_SCHEMA_VERSION, migrateDrawingDocument } from '../schema/documentSchema';
 import { SWITCH_TERMINAL_SPAN } from '../symbols/library';
 
@@ -137,6 +137,21 @@ export function zone(id: string, name: string, assignedObjectIds: string[], vert
 
 export function relay(id: string, name: string, type: RelaySettings['type'], zoneId: string, breakerId: string): RelaySettings {
   return { id, name, zoneId, type, enabled: true, phases, pickupCurrentA: type === 'earth-fault' ? 50 : 500, earthFaultPickupA: type === 'earth-fault' ? 50 : undefined, timeDelayMs: 500, directional: false, tripTargetBreakerIds: [breakerId], backupTripTargetBreakerIds: [], breakerFailEnabled: true, breakerFailDelayMs: 500, state: 'idle' };
+}
+
+/** A numerical overcurrent and earth fault relay on a CT, with IDMT settings (primary amps). */
+export function idmtRelay(id: string, name: string, ctId: string, ctRatio: string, breakerId: string, settings: { phaseA: number; earthA: number; curve?: RelayCurveType; tms: number; earthTms?: number }): RelaySettings {
+  const curve = settings.curve ?? 'IEC-SI';
+  return {
+    id, name, type: 'overcurrent', enabled: true, phases, role: 'feeder-protection',
+    pickupCurrentA: settings.phaseA, earthFaultPickupA: settings.earthA, timeDelayMs: 0, directional: false,
+    tripTargetBreakerIds: [breakerId], backupTripTargetBreakerIds: [], breakerFailEnabled: false, breakerFailDelayMs: 200, state: 'idle',
+    inputs: [{ id: `${id}-in-ct`, sourceType: 'ct', sourceObjectId: ctId, sourceLabel: ctId, phases, quantity: 'current', ctRatio }],
+    functions: [
+      { id: `${id}-fn-51`, type: 'overcurrent', enabled: true, pickupThreshold: settings.phaseA, timeDelayMs: 0, instantaneous: false, curve, tms: settings.tms, phases, requiredInputType: 'current', logic: 'any-phase', state: 'inactive' },
+      { id: `${id}-fn-51n`, type: 'earth-fault', enabled: true, pickupThreshold: settings.earthA, timeDelayMs: 0, instantaneous: false, curve, tms: settings.earthTms ?? settings.tms, phases, requiredInputType: 'earth-residual-current', logic: 'residual-earth', state: 'inactive' }
+    ]
+  };
 }
 
 export function protection(id: string, type: ProtectionElement['type'], watchedObjectId: string, breakerId: string): ProtectionElement {

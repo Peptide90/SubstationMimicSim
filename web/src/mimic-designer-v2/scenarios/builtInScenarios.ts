@@ -151,6 +151,30 @@ export const builtInScenarioPackages: ScenarioPackage[] = [
     successRules: {},
     failureRules: { requireNoDamagedEquipment: true }
   }, { secondary: { supplies: [], mcbs: [{ id: 'ex-earth-fault-cb-trip-mcb', name: 'PROT CB trip supply MCB', supplyId: STATION_DC_SUPPLY_ID, closed: false }], switches: [], circuits: [] } }),
+  scenarioFromExample('example-graded-feeders', {
+    name: 'Grade the incomer',
+    description: 'A 33 kV incomer and feeder have the same relay settings, so a fault on the line could trip the whole board. Regrade the incomer so the feeder clears line faults on its own, without making busbar faults slow to clear.',
+    difficulty: 'advanced',
+    tags: ['protection', 'grading', 'idmt'],
+    minTier: 'Apprentice',
+    recommendedTier: 'Engineer',
+    workspace: 'protect',
+    restrictions: { disableDrawingTools: true, disablePlacement: true, disableDelete: true, disableInspectorEditing: true },
+    teachingSteps: [
+      { id: 'look', title: 'Read the grading sheet', body: 'Open Protect › Time–current grading and put a study fault on REMOTE BUS, at the far end of the line. Both relays see the fault. The feeder relay is nearest, so it must operate first — and the incomer must wait at least 0.3 s longer, in case the feeder breaker is slow.', waitFor: 'manual' },
+      { id: 'phase', title: 'Grade the overcurrent elements', body: 'Raise the incomer 51 TMS until the margin for a three-phase line-end fault is at least 0.3 s.', waitFor: 'objective-complete', objectiveId: 'grade-phase' },
+      { id: 'earth', title: 'Grade the earth fault elements', body: 'Now study a phase-to-earth fault at the same place. The earth fault elements both sit on the flat part of their curves, so they operate together. Raise the incomer 51N TMS until they grade.', waitFor: 'objective-complete', objectiveId: 'grade-earth' },
+      { id: 'busbar', title: 'Do not overdo it', body: 'A slower incomer also clears its own busbar faults more slowly, and they are the heaviest. Study faults on the 33 kV busbar: the incomer must still clear them within 1 s.', waitFor: 'objective-complete', objectiveId: 'busbar-earth' }
+    ],
+    objectives: [
+      { id: 'grade-phase', text: 'Grade the overcurrent relays for a three-phase fault at the end of the line', type: 'achieve-grading', targetObjectId: 'ex-gr-remote-bus', faultType: 'A-B-C', hint: 'The feeder relay takes about 0.28 s; the incomer needs at least 0.58 s. Try an incomer 51 TMS of 0.15–0.25.' },
+      { id: 'grade-earth', text: 'Grade the earth fault relays for a phase-to-earth fault at the end of the line', type: 'achieve-grading', targetObjectId: 'ex-gr-remote-bus', faultType: 'A-E', hint: 'Both 51N elements see over 20× setting, where the curve is flat: about 2.27 s × TMS. The incomer 51N needs a TMS of about 0.25 or more.' },
+      { id: 'busbar-phase', text: 'Clear a three-phase busbar fault within 1 s', type: 'achieve-grading', targetObjectId: 'ex-gr-bus', faultType: 'A-B-C', maxClearanceMs: 1000, hint: 'At the busbar the incomer sees over 20× setting: 2.27 s × TMS. Keep its 51 TMS under 0.44.' },
+      { id: 'busbar-earth', text: 'Clear a phase-to-earth busbar fault within 1 s', type: 'achieve-grading', targetObjectId: 'ex-gr-bus', faultType: 'A-E', maxClearanceMs: 1000, hint: 'Keep the incomer 51N TMS under 0.44.' }
+    ],
+    successRules: {},
+    failureRules: {}
+  }),
   scenarioFromExample('example-phase-specific-vt-ct', {
     name: 'Single-phase VT fault',
     description: 'Inspect the phase-specific VT and identify the affected phase.',

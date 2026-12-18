@@ -1,3 +1,4 @@
+import { analyseGrading } from '../protection/grading';
 import type { DrawingDocument, ElectricalSymbol, OperationEvent, ScenarioDefinition, ScenarioEvent, ScenarioObjective, ScenarioReplayStep } from '../drawing/model';
 import { addFault } from '../faults/faults';
 import { migrateDrawingDocument } from '../schema/documentSchema';
@@ -266,6 +267,13 @@ function evaluateObjective(objective: ScenarioObjective, doc: DrawingDocument, o
   if (objective.type === 'identify-faulted-component') {
     const symbol = doc.objects.symbols.find((item) => item.id === targetId);
     return { ...objective, completed: Boolean(symbol?.simulation?.identified && symbol.simulation.faulted) };
+  }
+  if (objective.type === 'achieve-grading') {
+    if (!targetId) return { ...objective, completed: false };
+    const analysis = analyseGrading(doc, { objectId: targetId, type: objective.faultType ?? 'A-B-C' });
+    const clearanceMs = analysis?.firstToOperate?.timing?.operatingTimeMs;
+    const fastEnough = objective.maxClearanceMs === undefined || (clearanceMs !== undefined && clearanceMs <= objective.maxClearanceMs);
+    return { ...objective, completed: Boolean(analysis?.discriminates && fastEnough) };
   }
   if (objective.type === 'identify-faulty-interlock') {
     return { ...objective, completed: eventsSinceReset(doc).some((event) => event.source === 'interlock-report' && event.targetObjectId === targetId) };

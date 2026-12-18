@@ -40,6 +40,7 @@ import { addFault, clearFault, createFault, expireTransientFaults } from '../fau
 import { renderBusbarsForView, renderConductorsForView, renderSymbolsForView } from '../rendering/phaseExpansion';
 import { busbarJoinMarkers } from '../rendering/busbarJoinMarkers';
 import { deriveSimulationState, mergePhaseValues } from '../simulation/powerFlow';
+import { defaultFaultLevelMva, FAULT_MODEL_NOTE, formatAmps } from '../simulation/faultLevel';
 import { stepProtection } from '../simulation/protection';
 import { standingConditions } from '../secondary/supervision';
 import { powerEndpointLabel } from '../simulation/powerRoles';
@@ -50,7 +51,7 @@ import { builtInScenarioPackages } from '../scenarios/builtInScenarios';
 import { type ScenarioPackage, updateScenarioPackage } from '../scenarios/packageScenario';
 import { deleteScenarioPackage, duplicateScenario, listScenarioPackages, saveScenarioPackage } from '../scenarios/scenarioStore';
 import { evaluateScenario, nextScenarioHint, recordScenarioOperation, resetScenario, startScenario, tickScenario } from '../scenarios/runner';
-import { adaptScenarioForTier, eventExplanation, explain, featureVisibilityForTier, isScenarioAvailableForTier, learnMore, learningTierOrder, learningTiers, tierBadgeForScenario } from '../learning';
+import { adaptScenarioForTier, eventExplanation, explain, featureVisibilityForTier, isScenarioAvailableForTier, isTierAtLeast, learnMore, learningTierOrder, learningTiers, tierBadgeForScenario } from '../learning';
 import { modeOrder, modes, operateViews, resolveWorkspace, workspaceForScenario, workspaceOrder, workspaces } from '../workspaces';
 import { buildTripNarrative, idleProtectionSummary } from '../protection/tripNarrative';
 import { alarmSummary, deriveAlarms, eventSeverity, isControllable } from '../operate/alarms';
@@ -60,6 +61,9 @@ import { IsolationBadge, IsolationControls } from './panels/IsolationControls';
 import { SwitchingSheetPanel } from './panels/SwitchingSheetPanel';
 import { AlarmList, ControlPanel, ControlRoomStatusBar } from './panels/ControlRoom';
 import { ProtectionSheet } from './sheets/ProtectionSheet';
+import { GradingSheetView } from './sheets/GradingSheetView';
+import { analyseGrading, updateRelayFunction, type HypotheticalFault } from '../protection/grading';
+import type { RelayFunction as RelayFunctionSettings } from '../drawing/model';
 import { issueBreakerCommand } from '../secondary/commands';
 import { describeContact, resolveSecondary, setLocalRemote, setMcbClosed, setSupplyHealthy } from '../secondary/ladder';
 import { buildInterlockSheet, buildLadderSheet, protectSheetIndex, type ElementAction } from '../secondary/ladderSheet';
@@ -854,6 +858,19 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
     if (protectSheet.id === 'interlocking') return buildInterlockSheet(doc, topology, operateState, learningTier, secondaryConvention);
     return protectSheet.breakerId ? buildLadderSheet(doc, protectSheet.breakerId, learningTier, secondaryConvention) : undefined;
   }, [doc, topology, operateState, protectSheet.id, protectSheet.breakerId, learningTier, secondaryConvention]);
+  /** Protect › grading: a study fault the learner places (the drawing is not changed), else the fault on the drawing. */
+  const [gradingStudy, setGradingStudy] = useState<HypotheticalFault | undefined>(undefined);
+  const gradingAnalysis = useMemo(() => (protectSheet.id === 'grading' ? analyseGrading(doc, gradingStudy) : undefined), [doc, protectSheet.id, gradingStudy]);
+  const changeRelayFunction = (relayId: string, functionId: string, patch: Partial<RelayFunctionSettings>) => {
+    const next = updateRelayFunction(doc, relayId, functionId, patch);
+    const pkg = activeScenarioPackage;
+    if (!pkg || next.activeScenarioId !== pkg.scenario.id) return commit(next);
+    // A settings lesson is graded on the settings, so a change is checked as an operation would be.
+    const evaluated = evaluateScenario(next, pkg.scenario);
+    commit(evaluated.doc);
+    setActiveScenarioPackage({ ...pkg, scenario: evaluated.scenario, drawing: evaluated.doc });
+    openScenarioOutcome(evaluated);
+  };
   const selectedInterlock = useMemo(() => (protectSheet.id === 'interlocking' && selected.length === 1 ? resolveInterlocks(doc, topology).find((circuit) => circuit.objectId === selected[0]) : undefined), [protectSheet.id, selected, doc, topology]);
   const openSheet = (id: string) => { setActiveSheetId(id); setSelectedSheetBlock(undefined); };
   const onLadderAction = (action: ElementAction) => {
@@ -1723,6 +1740,11 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
     engineering: { ...symbol.engineering, [field]: value }
   }));
 
+  const setSelectedEngineeringNumber = (field: 'faultLevelMva' | 'ratingMva' | 'impedancePercent', value: string) => updateSelectedSymbol((symbol) => ({
+    ...symbol,
+    engineering: { ...symbol.engineering, [field]: Number(value) > 0 ? Number(value) : undefined }
+  }));
+
   const toggleTransformerPolarity = () => updateSelectedSymbol((symbol) => ({
     ...symbol,
     engineering: { ...symbol.engineering, transformerPolarity: symbol.engineering?.transformerPolarity === 'hv-right' ? 'hv-left' : 'hv-right' }
@@ -2124,6 +2146,19 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
     return <svg viewBox='0 0 24 24' aria-hidden='true'><path d='M8 12 V6 A2 2 0 0 1 12 6 V11 V5 A2 2 0 0 1 16 5 V12 L18 10 A2 2 0 0 1 21 12 L18 18 A6 6 0 0 1 13 21 H10 A6 6 0 0 1 4 15 V11 A2 2 0 0 1 8 11 V12 Z' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' strokeLinejoin='round'/></svg>;
   };
 
+  /** Fault current at a fault on this object, and fault current flowing through it. Hidden below Apprentice. */
+  const faultCurrentNote = (objectId?: string) => {
+    if (!objectId || !isTierAtLeast(learningTier, 'Apprentice')) return null;
+    const results = simulationState.faultLevel.faults.filter((result) => doc.faults.find((fault) => fault.id === result.faultId)?.targetObjectId === objectId);
+    const through = simulationState.objectSummaries.get(objectId);
+    const phaseAmps = Object.entries(through?.faultCurrentA ?? {}) as [string, number][];
+    if (!results.length && !phaseAmps.length) return null;
+    return <div className='mimic-v2-fault-current' title={FAULT_MODEL_NOTE}>
+      {results.map((result) => <p key={result.faultId}><strong>Fault current {formatAmps(result.currentA)}</strong> at {result.voltageKv} kV{result.noCurrentReason ? ` — ${result.noCurrentReason}` : ''}</p>)}
+      {phaseAmps.length > 0 && <p>Carrying fault current: {phaseAmps.map(([phase, amps]) => `${phase} ${formatAmps(amps)}`).join(', ')}{through?.residualA ? ` · residual ${formatAmps(through.residualA)}` : ''}</p>}
+    </div>;
+  };
+
   const selectedBoxRect = selectionBox ? selectionBounds(selectionBox) : null;
   const ghostPath = draftPath.length > 0 ? [...draftPath, ...(cursorPoint ? [cursorPoint] : [])] : [];
   const launchScenario = scenarioLaunchPackage ? adaptScenarioForTier(scenarioLaunchPackage.scenario, learningTier) : undefined;
@@ -2283,7 +2318,17 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
         highlightObjectIds={[interlockFocus, ...selected].filter(Boolean) as string[]}
         onSelectCoil={(id) => { setSelected([id]); setInterlockFocus(undefined); }}
       />}
-      {showingSheet && !ladderSheet && <ProtectionSheet diagram={protectionDiagram} site={doc.name} tier={learningTier} selectedBlockId={selectedSheetBlock?.id} onSelectBlock={selectSheetBlock} />}
+      {showingSheet && protectSheet.id === 'grading' && <GradingSheetView
+        doc={doc}
+        number={protectSheet.number}
+        analysis={gradingAnalysis}
+        study={gradingStudy}
+        onStudy={setGradingStudy}
+        onChangeFunction={changeRelayFunction}
+        tier={learningTier}
+        editable={isTierAtLeast(learningTier, 'Apprentice')}
+      />}
+      {showingSheet && !ladderSheet && protectSheet.id !== 'grading' && <ProtectionSheet diagram={protectionDiagram} site={doc.name} tier={learningTier} selectedBlockId={selectedSheetBlock?.id} onSelectBlock={selectSheetBlock} />}
       {showingSheet ? null : scenarioSelectorOnly ? <div className='mimic-v2-canvas mimic-v2-canvas-empty' /> : <svg ref={svgRef} className='mimic-v2-canvas' onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp} onDoubleClick={() => finishPath()} onContextMenu={(event) => { event.preventDefault(); setDraftPath([]); setCursorPoint(null); }}>
         <defs>
           <pattern id='grid' width={doc.uiState.gridSize} height={doc.uiState.gridSize} patternUnits='userSpaceOnUse'><path d={`M ${doc.uiState.gridSize} 0 L 0 0 0 ${doc.uiState.gridSize}`} fill='none' stroke='var(--md2-grid-line)' strokeWidth='1'/></pattern>
@@ -2388,6 +2433,7 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
           {selectedObject && <p>{selectedObject.type.toUpperCase()} / phases {selectedObject.phaseApplicability.join(', ')} / {selectedVoltageEstimate ?? 'n/a'}kV</p>}
           {selectedPath && <p>{selectedPath.type === 'busbar-segment' ? 'BUSBAR' : 'CONDUCTOR'} / phases {selectedPath.phaseApplicability.join(', ')} / {selectedPath.voltageLevelKv ?? 'n/a'}kV</p>}
           {selectedObject?.type === 'source' && <p>Source output: {formatPowerStatistic(selectedObject.powerFlow)}.</p>}
+          {faultCurrentNote(selectedObject?.id ?? selectedPath?.id)}
           {selectedObject?.type === 'ct' && <p>CT indication: primary {selectedDiagnostic?.aggregate.currentA?.toFixed(0) ?? '0'}A / ratio {selectedObject.engineering?.ctRatio ?? '1000/1'} / construction {variantLabel('ct', selectedObject.symbolVariant)}.</p>}
           {selectedObject?.type === 'vt' && <p>VT indication: {selectedFault ? '0.0kV primary, abnormal reference detected' : `${selectedObject.voltageLevelKv ?? selectedDiagnostic?.aggregate.voltageKv ?? 'n/a'}kV primary, 110V secondary`} / ratio {selectedObject.engineering?.vtRatio ?? vtRatioText(selectedObject)} / construction {variantLabel('vt', selectedObject.symbolVariant)}.</p>}
           {selectedObject?.operation?.switchState && <p>Switch state: {selectedObject.operation.switchState}{selectedObject.operation.tripped ? ' / tripped' : ''}{selectedObject.operation.lockout ? ' / lockout' : ''}</p>}
@@ -2578,6 +2624,10 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
             {componentVariantOptions[selectedObject.type]?.map((option) => <option key={option.value} value={option.value} disabled={!isVariantAvailableAtVoltage(option, selectedObject.voltageLevelKv)}>{option.label}</option>)}
           </select>
         </label>}
+        {selectedObject.type === 'source' && <label>Fault level, MVA {info('Three-phase fault level at the source terminals. Sets the source impedance, and so how much current a fault draws.')}<input type='number' min={1} disabled={inspectorEditingDisabled} value={selectedObject.engineering?.faultLevelMva ?? defaultFaultLevelMva(selectedObject.voltageLevelKv ?? 132)} onChange={(event) => setSelectedEngineeringNumber('faultLevelMva', event.target.value)} /></label>}
+        {selectedObject.type === 'transformer' && <label>Rating, MVA <input type='number' min={1} disabled={inspectorEditingDisabled} value={selectedObject.engineering?.ratingMva ?? 60} onChange={(event) => setSelectedEngineeringNumber('ratingMva', event.target.value)} /></label>}
+        {selectedObject.type === 'transformer' && <label>Impedance, % {info('Percent impedance on the rating. It limits the fault current on the far side of the transformer.')}<input type='number' min={0.1} step={0.5} disabled={inspectorEditingDisabled} value={selectedObject.engineering?.impedancePercent ?? 12} onChange={(event) => setSelectedEngineeringNumber('impedancePercent', event.target.value)} /></label>}
+        {faultCurrentNote(selectedObject.id)}
         {selectedObject.type === 'ct' && <label>CT ratio <input disabled={inspectorEditingDisabled} value={selectedObject.engineering?.ctRatio ?? '1000/1'} onChange={(event) => setSelectedEngineeringField('ctRatio', event.target.value)} /></label>}
         {selectedObject.type === 'ct' && <p>CT construction: {variantLabel('ct', selectedObject.symbolVariant)}. Ratio: {selectedObject.engineering?.ctRatio ?? '1000/1'}. Primary {selectedSummary?.aggregate.currentA?.toFixed(0) ?? '0'}A.</p>}
         {selectedObject.type === 'vt' && <label>VT ratio <input disabled={inspectorEditingDisabled} value={selectedObject.engineering?.vtRatio ?? vtRatioText(selectedObject)} onChange={(event) => setSelectedEngineeringField('vtRatio', event.target.value)} /></label>}

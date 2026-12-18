@@ -185,15 +185,15 @@ export interface SheetIndexEntry {
 
 export function protectSheetIndex(doc: DrawingDocument): SheetIndexEntry[] {
   const breakers = doc.objects.symbols.filter((symbol) => symbol.type === 'circuit-breaker');
-  const offset = doc.objects.symbols.some((symbol) => symbol.type === 'disconnector' || symbol.type === 'earth-switch') ? 3 : 2;
-  return [
-    { id: 'protection-block-diagram', number: 'P-01', title: 'Protection block diagram' },
-    ...(doc.objects.symbols.some((symbol) => symbol.type === 'disconnector' || symbol.type === 'earth-switch') ? [{ id: 'interlocking', number: 'P-02', title: 'Interlocking' }] : []),
-    ...breakers.map((breaker, index) => ({
+  const fixed: Omit<SheetIndexEntry, 'number'>[] = [
+    { id: 'protection-block-diagram', title: 'Protection block diagram' },
+    ...(doc.relays.length ? [{ id: 'grading', title: 'Time–current grading' }] : []),
+    ...(doc.objects.symbols.some((symbol) => symbol.type === 'disconnector' || symbol.type === 'earth-switch') ? [{ id: 'interlocking', title: 'Interlocking' }] : []),
+    ...breakers.map((breaker) => ({
       id: `trip-close:${breaker.id}`,
-      number: `P-${String(index + offset).padStart(2, '0')}`,
       title: `${breaker.label?.text?.trim() || breaker.id} trip & close`,
       breakerId: breaker.id
     }))
   ];
+  return fixed.map((entry, index) => ({ ...entry, number: `P-${String(index + 1).padStart(2, '0')}` }));
 }

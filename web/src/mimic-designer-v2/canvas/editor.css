@@ -364,3 +364,45 @@
 .mimic-v2-ladder-tcs.healthy { fill:#1f7a3a; }
 .mimic-v2-ladder-tcs.alarm { fill:#c0262d; }
 .mimic-v2-sheet-float { position:absolute; right:16px; top:76px; width:300px; z-index:20; }
+
+/* Time–current grading sheet */
+.mimic-v2-grading-paper { max-width:980px; margin:0 auto; background:#fbfaf5; color:#1c1c1c; box-shadow:0 6px 24px rgba(0,0,0,.25); border:1.5px solid #1c1c1c; padding:18px 22px; font-family:'Arial Narrow', Arial, sans-serif; }
+.mimic-v2-grading-title { display:flex; align-items:baseline; gap:16px; border-bottom:1.5px solid #1c1c1c; padding-bottom:8px; margin-bottom:12px; }
+.mimic-v2-grading-title h2 { flex:1; margin:0; font-size:18px; letter-spacing:.08em; text-transform:uppercase; }
+.mimic-v2-grading-title span { font-size:12px; color:#555; }
+.mimic-v2-grading-study { display:flex; flex-wrap:wrap; gap:12px; align-items:center; font-size:13px; margin-bottom:8px; }
+.mimic-v2-grading-study label { display:flex; gap:6px; align-items:center; }
+.mimic-v2-grading-study select { font:inherit; padding:3px 6px; }
+.mimic-v2-grading-note { color:#666; font-style:italic; }
+.mimic-v2-grading-headline { font-size:14px; font-weight:700; padding:8px 10px; border-left:4px solid; margin:8px 0 10px; }
+.mimic-v2-grading-headline.ok { border-color:#2f7d32; background:#eef6ee; }
+.mimic-v2-grading-headline.problem { border-color:#c0262d; background:#fbeeee; }
+.mimic-v2-grading-chart { width:100%; height:auto; display:block; }
+.mimic-v2-grading-chart .frame { fill:#fff; stroke:#1c1c1c; stroke-width:1.2; }
+.mimic-v2-grading-chart .grid { stroke:#d6d3c8; stroke-width:1; }
+.mimic-v2-grading-chart .tick { font-size:11px; fill:#444; }
+.mimic-v2-grading-chart .axis { font-size:12px; fill:#1c1c1c; font-weight:700; }
+.mimic-v2-grading-chart .curve { fill:none; stroke-width:2.5; }
+.mimic-v2-grading-chart .curve.earth { stroke-dasharray:7 5; stroke-width:1.8; }
+.mimic-v2-grading-chart .fault-line { stroke:#1c1c1c; stroke-width:1.5; stroke-dasharray:3 3; }
+.mimic-v2-grading-chart .fault-label { font-size:11px; font-weight:700; fill:#1c1c1c; }
+.mimic-v2-grading-chart .op-label { font-size:11px; font-weight:700; }
+.mimic-v2-grading-chart .legend { font-size:11px; fill:#1c1c1c; }
+.mimic-v2-grading-table { width:100%; border-collapse:collapse; font-size:13px; margin-top:10px; }
+.mimic-v2-grading-table th, .mimic-v2-grading-table td { border:1px solid #bdb9ad; padding:4px 6px; text-align:left; }
+.mimic-v2-grading-table th { background:#eeebe1; font-size:12px; }
+.mimic-v2-grading-table tr.first td { background:#fff6d8; }
+.mimic-v2-grading-table input { width:72px; font:inherit; }
+.mimic-v2-grading-table select { font:inherit; }
+.mimic-v2-grading-table .swatch { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; }
+.mimic-v2-grading-table small { color:#666; }
+.mimic-v2-grading-pairs { margin:10px 0 0; padding-left:18px; font-size:13px; }
+.mimic-v2-grading-pairs li.ok { color:#2f7d32; }
+.mimic-v2-grading-pairs li.problem { color:#c0262d; }
+.mimic-v2-grading-notes { margin-top:12px; border-top:1px solid #bdb9ad; font-size:11px; color:#555; }
+.mimic-v2-grading-notes p { margin:6px 0 0; }
+.mimic-v2-fault-current p { margin:4px 0; color:var(--md2-warning, #c0262d); }
+/* In a lesson the step card sits over the top left of the work area: keep sheets clear of it. */
+@media (min-width: 1200px) {
+  .mimic-v2-root:has(.mimic-v2-lesson-callout) .mimic-v2-sheet-viewer { padding-left: 420px; }
+}

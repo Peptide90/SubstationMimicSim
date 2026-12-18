@@ -191,12 +191,12 @@ describe('protection through the trip circuit', () => {
 });
 
 describe('trip and close sheets', () => {
-  it('indexes the block diagram, the interlocking, then one sheet per breaker', () => {
+  it('indexes the block diagram, the grading, the interlocking, then one sheet per breaker', () => {
     const doc = example('example-breaker-fail-backup');
     const index = protectSheetIndex(doc);
-    expect(index.slice(0, 2)).toMatchObject([{ number: 'P-01', id: 'protection-block-diagram' }, { number: 'P-02', id: 'interlocking' }]);
-    expect(index.slice(2).map((entry) => entry.breakerId)).toEqual(breakers(doc).map((breaker) => breaker.id));
-    expect(index[2].number).toBe('P-03');
+    expect(index.slice(0, 3)).toMatchObject([{ number: 'P-01', id: 'protection-block-diagram' }, { number: 'P-02', id: 'grading' }, { number: 'P-03', id: 'interlocking' }]);
+    expect(index.slice(3).map((entry) => entry.breakerId)).toEqual(breakers(doc).map((breaker) => breaker.id));
+    expect(index[3].number).toBe('P-04');
   });
 
   it('draws current only as far as it reaches', () => {
