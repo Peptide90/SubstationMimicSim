@@ -1,5 +1,6 @@
 import type { DrawingDocument, ElectricalSymbol, OperationEvent } from '../drawing/model';
 import { isolationBlocksOperation } from '../safety/isolation';
+import { interlockRefusal } from '../secondary/interlocks';
 import { actsAsPowerSource } from '../simulation/powerRoles';
 import type { TopologyGraph } from './types';
 
@@ -245,6 +246,14 @@ export function operateDevice(doc: DrawingDocument, graph: TopologyGraph, symbol
     return { doc: addOperationEvent(doc, reason, symbol.id, reason, 'alarm'), state: deriveOperationState(doc, graph), reason, refused: true };
   }
 
+  // Disconnectors and earth switches move only when their interlock permits (secondary/interlocks.ts).
+  if (symbol.type === 'disconnector' || symbol.type === 'earth-switch') {
+    const interlock = interlockRefusal(doc, graph, symbol.id, deriveOperationState(doc, graph));
+    if (interlock) {
+      return { doc: addOperationEvent(doc, interlock.reason, symbol.id, interlock.reason, 'alarm', 'interlock'), state: deriveOperationState(doc, graph), reason: interlock.reason, refused: true };
+    }
+  }
+
   const nextState = symbol.operation?.switchState === 'closed' ? 'open' : 'closed';
   const current = nextState === 'closed' ? deriveOperationState(doc, graph) : undefined;
   if (symbol.type === 'circuit-breaker' && nextState === 'closed') {
@@ -269,9 +278,12 @@ export function operateDevice(doc: DrawingDocument, graph: TopologyGraph, symbol
   }
   if (symbol.type === 'disconnector' && nextState === 'closed') {
     const trial = deriveOperationState(doc, graph, { symbolId: symbol.id, switchState: 'closed', tripped: false });
+    // Preventing this is the interlock's job. If the scheme let it through — defeated,
+    // miswired, or earthed by a path it does not watch — the disconnector closes and arcs.
     if (introducesConflict(current!, trial)) {
-      const reason = `Disconnector ${symbol.id} interlocked: cannot close onto earthed equipment`;
-      return { doc: addOperationEvent(doc, reason, symbol.id, reason, 'alarm'), state: deriveOperationState(doc, graph), reason, refused: true };
+      const nextDoc = markArced(updateOperation(doc, symbol.id, { switchState: 'closed', tripped: false }), symbol.id);
+      const reason = `Disconnector ${symbol.id} arced: closed live equipment onto earth`;
+      return { doc: addOperationEvent(nextDoc, reason, symbol.id, reason, 'alarm'), state: deriveOperationState(nextDoc, graph), reason };
     }
   }
 
@@ -320,12 +332,12 @@ function markArced(doc: DrawingDocument, symbolId: string): DrawingDocument {
   };
 }
 
-function addOperationEvent(doc: DrawingDocument, message: string, targetObjectId?: string, reason?: string, severity?: OperationEvent['severity']): DrawingDocument {
+function addOperationEvent(doc: DrawingDocument, message: string, targetObjectId?: string, reason?: string, severity?: OperationEvent['severity'], source?: string): DrawingDocument {
   return {
     ...doc,
     operationEvents: [
       ...doc.operationEvents,
-      { id: `event-${Date.now()}-${Math.floor(Math.random() * 9999)}`, timestamp: new Date().toISOString(), message, targetObjectId, reason, severity }
+      { id: `event-${Date.now()}-${Math.floor(Math.random() * 9999)}`, timestamp: new Date().toISOString(), message, targetObjectId, reason, severity, source }
     ]
   };
 }

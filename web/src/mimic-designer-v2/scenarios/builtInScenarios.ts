@@ -1,7 +1,37 @@
-import type { FaultMetadata, ScenarioDefinition } from '../drawing/model';
+import type { DrawingDocument, FaultMetadata, ScenarioDefinition, SecondaryCircuit } from '../drawing/model';
 import { builtInExamples, builtInTemplates } from '../templates';
 import { createScenarioFromDrawing, makeScenarioEvent, type ScenarioPackage } from './packageScenario';
 import { portedScenarioPackages } from './portedChallenges';
+import { INTERLOCK_MCB_ID, STATION_DC_SUPPLY_ID } from '../secondary/ladder';
+/**
+ * F1 ES2's permissive wired to the wrong disconnector: it watches DS1 instead of
+ * DS2, so with the breaker and DS1 open it lets the line be earthed with DS2
+ * still closed — and nothing then stops DS1 being closed back onto that earth.
+ */
+const MISWIRED_ES2_INTERLOCK: SecondaryCircuit = {
+  id: 'radial-es2-interlock',
+  name: 'F1 ES2 interlock',
+  kind: 'interlock',
+  objectId: 'radial-es2',
+  mcbId: INTERLOCK_MCB_ID,
+  generated: false,
+  rungs: [
+    {
+      id: 'radial-es2-interlock-main',
+      contacts: [
+        { id: 'radial-es2-il-aux-radial-ds1', source: { kind: 'plant-aux', objectId: 'radial-ds1', contact: 'b' } },
+        { id: 'radial-es2-il-vt-radial-vt', source: { kind: 'voltage-absent', vtId: 'radial-vt' } }
+      ],
+      coil: { kind: 'interlock-permissive', objectId: 'radial-es2' }
+    },
+    {
+      id: 'radial-es2-interlock-override',
+      contacts: [{ id: 'radial-es2-il-override', source: { kind: 'interlock-override', objectId: 'radial-es2' } }],
+      coil: { kind: 'interlock-permissive', objectId: 'radial-es2' }
+    }
+  ]
+};
+
 
 const now = () => new Date().toISOString();
 
@@ -64,18 +94,63 @@ export const builtInScenarioPackages: ScenarioPackage[] = [
     minTier: 'Apprentice',
     recommendedTier: 'Apprentice',
     teachingSteps: [
-      { id: 'try-live-earth', title: 'What interlocks prevent', body: 'First try closing F1 ES2 while the line is live. The lesson will show why that is unsafe, then restart and isolate first.', targetObjectId: 'radial-es2', waitFor: 'manual' },
-      { id: 'open-cb', title: 'Isolate with the breaker', body: 'Open F1 CB before using the earth switch.', targetObjectId: 'radial-cb', waitFor: 'correct-state', expectedState: 'open' },
-      { id: 'close-earth', title: 'Apply the line earth', body: 'Now close F1 ES2 to earth the isolated line side.', targetObjectId: 'radial-es2', waitFor: 'correct-state', expectedState: 'closed' }
+      { id: 'try-live-earth', title: 'What interlocks prevent', body: 'First try closing F1 ES2 while the line is live. The interlock refuses it and names what held it: F1 DS2 closed and the VT still showing voltage. Protect › Interlocking shows the same rung.', targetObjectId: 'radial-es2', waitFor: 'manual' },
+      { id: 'open-cb', title: 'Break the load with the breaker', body: 'Open F1 CB. Only a breaker may break load current.', targetObjectId: 'radial-cb', waitFor: 'correct-state', expectedState: 'open' },
+      { id: 'open-ds2', title: 'Isolate with the disconnector', body: 'Open F1 DS2. The line is now isolated, and the VT shows it dead.', targetObjectId: 'radial-ds2', waitFor: 'correct-state', expectedState: 'open' },
+      { id: 'close-earth', title: 'Apply the line earth', body: 'Now close F1 ES2. Both conditions on its interlock are made.', targetObjectId: 'radial-es2', waitFor: 'correct-state', expectedState: 'closed' }
     ],
     objectives: [
       { id: 'open-cb', text: 'Open the circuit breaker', type: 'operate-switchgear', targetObjectId: 'radial-cb', targetState: 'open' },
+      { id: 'open-ds2', text: 'Open the line disconnector', type: 'operate-switchgear', targetObjectId: 'radial-ds2', targetState: 'open' },
       { id: 'close-es2', text: 'Close the line earth switch after isolation', type: 'operate-switchgear', targetObjectId: 'radial-es2', targetState: 'closed' },
       { id: 'no-live-earth', text: 'Maintain no live-earth conflict', type: 'maintain-no-live-earth-conflict', targetObjectId: 'radial-es2', hint: 'Do not close the earth switch onto a live busbar.' }
     ],
     successRules: { requireNoLiveEarthConflict: true },
     failureRules: { requireNoLiveEarthConflict: true, requireNoDamagedEquipment: true }
   }),
+  scenarioFromExample('template-simple-radial-feeder', {
+    name: 'Find the faulty interlock',
+    description: 'The line earth switch interlock was rewired during a project. Find what is wrong on the interlocking sheet, then earth the line safely anyway.',
+    difficulty: 'advanced',
+    tags: ['earthing', 'interlock', 'secondary'],
+    minTier: 'Apprentice',
+    recommendedTier: 'Engineer',
+    workspace: 'protect',
+    teachingSteps: [
+      { id: 'read-sheet', title: 'Check the interlocking', body: 'Open Protect › Interlocking. For each earth switch, ask: which disconnectors bound the section it earths? Its permissive must need every one of them open. Select the permissive coil that is wrong and report it.', targetObjectId: 'radial-es2', waitFor: 'objective-complete', objectiveId: 'find-miswire' },
+      { id: 'isolate', title: 'Do not trust the faulty interlock', body: 'Earth the line as the plant needs, not as the interlock allows: open F1 CB and F1 DS2. The faulty permissive still waits on F1 DS1, so open that too rather than defeating the interlock. Then close F1 ES2.', targetObjectId: 'radial-ds2', waitFor: 'correct-state', expectedState: 'open' },
+      { id: 'earth', title: 'Apply the line earth', body: 'Close F1 ES2.', targetObjectId: 'radial-es2', waitFor: 'correct-state', expectedState: 'closed' }
+    ],
+    objectives: [
+      { id: 'find-miswire', text: 'Report the earth switch whose interlock is miswired', type: 'identify-faulty-interlock', targetObjectId: 'radial-es2', hint: 'F1 ES2 earths the line beyond F1 DS2, but its permissive watches F1 DS1.' },
+      { id: 'open-cb', text: 'Open the circuit breaker', type: 'operate-switchgear', targetObjectId: 'radial-cb', targetState: 'open' },
+      { id: 'open-ds2', text: 'Open the line disconnector', type: 'operate-switchgear', targetObjectId: 'radial-ds2', targetState: 'open' },
+      { id: 'close-es2', text: 'Close the line earth switch', type: 'operate-switchgear', targetObjectId: 'radial-es2', targetState: 'closed' }
+    ],
+    successRules: { requireNoLiveEarthConflict: true },
+    failureRules: { requireNoLiveEarthConflict: true, requireNoDamagedEquipment: true, maxWrongOperations: 0 }
+  }, { secondary: { supplies: [], mcbs: [], switches: [], circuits: [MISWIRED_ES2_INTERLOCK] } }),
+  scenarioFromExample('example-earth-fault-trip', {
+    name: 'The breaker that did not trip',
+    description: 'An earth fault, a relay that has tripped, and a breaker that is still closed. Find out why from the control room and the trip circuit, and put it right.',
+    difficulty: 'advanced',
+    tags: ['protection', 'trip-circuit', 'secondary'],
+    minTier: 'Apprentice',
+    recommendedTier: 'Apprentice',
+    workspace: 'operate',
+    restrictions: { disableDrawingTools: true, disablePlacement: true, disableDelete: true, disableInspectorEditing: true, operateView: 'control-room' },
+    faults: [{ ...fault('lesson-ftt-fault', 'ex-earth-fault-ct-ds2', 'A-E'), active: true }],
+    teachingSteps: [
+      { id: 'what-happened', title: 'Read the alarms', body: 'There is an earth fault on the feeder. The EF relay has tripped, yet PROT CB is still closed. The alarm list has a standing alarm that says why the trip could not reach the breaker.', targetObjectId: 'ex-earth-fault-cb', waitFor: 'manual' },
+      { id: 'put-right', title: 'Find it on the trip circuit', body: 'Open Protect › the PROT CB trip & close sheet. Trace the trip rung from the relay contact to the trip coil, find what holds it dead, and put it right. The relay is still tripped, so the breaker opens the moment the circuit is healthy.', targetObjectId: 'ex-earth-fault-cb', waitFor: 'correct-state', expectedState: 'open' }
+    ],
+    objectives: [
+      { id: 'relay-tripped', text: 'See the relay trip on the fault', type: 'explain-protection-trip' },
+      { id: 'cb-open', text: 'Get the breaker to clear the fault', type: 'operate-switchgear', targetObjectId: 'ex-earth-fault-cb', targetState: 'open', hint: 'The trip supply MCB for PROT CB is off: TCS is in alarm.' }
+    ],
+    successRules: {},
+    failureRules: { requireNoDamagedEquipment: true }
+  }, { secondary: { supplies: [], mcbs: [{ id: 'ex-earth-fault-cb-trip-mcb', name: 'PROT CB trip supply MCB', supplyId: STATION_DC_SUPPLY_ID, closed: false }], switches: [], circuits: [] } }),
   scenarioFromExample('example-phase-specific-vt-ct', {
     name: 'Single-phase VT fault',
     description: 'Inspect the phase-specific VT and identify the affected phase.',
@@ -199,9 +274,9 @@ export const builtInScenarioPackages: ScenarioPackage[] = [
   ...portedScenarioPackages()
 ].filter(Boolean) as ScenarioPackage[];
 
-function scenarioFromExample(exampleId: string, patch: Partial<ScenarioDefinition>): ScenarioPackage {
+function scenarioFromExample(exampleId: string, patch: Partial<ScenarioDefinition>, docPatch: Partial<DrawingDocument> = {}): ScenarioPackage {
   const template = [...builtInExamples, ...builtInTemplates].find((item) => item.id === exampleId) ?? builtInExamples[0];
-  const doc = template.create();
+  const doc = { ...template.create(), ...docPatch };
   return createScenarioFromDrawing(doc, {
     id: `built-in-${patch.name?.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
     ...patch,
@@ -212,3 +287,4 @@ function scenarioFromExample(exampleId: string, patch: Partial<ScenarioDefinitio
 function fault(id: string, targetObjectId: string, type: FaultMetadata['type']): FaultMetadata {
   return { id, targetObjectId, type, phases: type === 'B-E' ? ['B'] : ['A'], targetPhase: type === 'B-E' ? 'B' : 'A', persistent: true, active: false, createdAt: now(), label: type };
 }
+

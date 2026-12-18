@@ -26,6 +26,7 @@ import type {
 
 export const GENERIC_SCHEME_NOTE = 'Generic standard scheme: one trip and one close circuit per breaker, with a Local/Remote selector. Not a specific utility scheme.';
 export const STATION_DC_SUPPLY_ID = 'dc-110v';
+export const INTERLOCK_MCB_ID = 'interlock-mcb';
 
 /** What is happening at the instant a circuit is evaluated. */
 export interface LadderContext {
@@ -35,6 +36,8 @@ export interface LadderContext {
   forceRelayTrip?: string[];
   /** Treat a breaker as closed when reading its auxiliary contacts. */
   assumeClosed?: string[];
+  /** Symbols with a live terminal, for dead-line checks. Without it a dead-line check fails safe. */
+  liveObjectIds?: Set<string>;
 }
 
 export interface ContactEvaluation {
@@ -130,7 +133,7 @@ function generatedCircuits(doc: DrawingDocument, breaker: ElectricalSymbol): Sec
       id: ids.trip(cb),
       name: `${breakerName(breaker)} trip`,
       kind: 'trip',
-      breakerId: cb,
+      objectId: cb,
       mcbId: ids.tripMcb(cb),
       rungs: [...relayRungs, commandRung('trip', 'remote'), commandRung('trip', 'local')],
       generated: true
@@ -139,7 +142,7 @@ function generatedCircuits(doc: DrawingDocument, breaker: ElectricalSymbol): Sec
       id: ids.close(cb),
       name: `${breakerName(breaker)} close`,
       kind: 'close',
-      breakerId: cb,
+      objectId: cb,
       mcbId: ids.closeMcb(cb),
       rungs: [commandRung('close', 'remote'), commandRung('close', 'local')],
       generated: true
@@ -156,10 +159,10 @@ export function resolveSecondary(doc: DrawingDocument): SecondaryModel {
   const stored = doc.secondary;
   const breakers = doc.objects.symbols.filter((symbol) => symbol.type === 'circuit-breaker');
   const breakerIds = new Set(breakers.map((breaker) => breaker.id));
-  const custom = (stored?.circuits ?? []).filter((circuit) => !circuit.generated && breakerIds.has(circuit.breakerId));
+  const custom = (stored?.circuits ?? []).filter((circuit) => !circuit.generated && circuit.kind !== 'interlock' && breakerIds.has(circuit.objectId));
   const circuits: SecondaryCircuit[] = [];
   for (const breaker of breakers) {
-    const own = custom.filter((circuit) => circuit.breakerId === breaker.id);
+    const own = custom.filter((circuit) => circuit.objectId === breaker.id);
     const generated = generatedCircuits(doc, breaker);
     for (const kind of ['trip', 'close'] as const) {
       circuits.push(...(own.some((circuit) => circuit.kind === kind) ? own.filter((circuit) => circuit.kind === kind) : generated.filter((circuit) => circuit.kind === kind)));
@@ -186,7 +189,12 @@ export function resolveSecondary(doc: DrawingDocument): SecondaryModel {
     const lr = ids.localRemote(breaker.id);
     switches.set(lr, { id: lr, name: `${name} Local/Remote`, breakerId: breaker.id, position: 'remote', ...storedSwitch.get(lr) });
   }
-  return { supplies: resolvedSupplies, mcbs: [...mcbs.values()], switches: [...switches.values()], circuits };
+  if (doc.objects.symbols.some((symbol) => symbol.type === 'disconnector' || symbol.type === 'earth-switch')) {
+    mcbs.set(INTERLOCK_MCB_ID, { id: INTERLOCK_MCB_ID, name: 'Interlocking supply MCB', supplyId: STATION_DC_SUPPLY_ID, closed: true, ...storedMcb.get(INTERLOCK_MCB_ID) });
+  }
+  const symbolIds = new Set(doc.objects.symbols.map((symbol) => symbol.id));
+  const overrides = (stored?.overrides ?? []).filter((id) => symbolIds.has(id));
+  return { supplies: resolvedSupplies, mcbs: [...mcbs.values()], switches: [...switches.values()], circuits, overrides };
 }
 
 // ---------------------------------------------------------------------------
@@ -211,6 +219,11 @@ function contactConducts(doc: DrawingDocument, model: SecondaryModel, source: Co
       return model.switches.find((item) => item.id === source.switchId)?.position === source.position;
     case 'lockout':
       return !doc.objects.symbols.find((item) => item.id === source.objectId)?.operation?.lockout;
+    case 'voltage-absent':
+      // Fail safe: with no measurement to hand, a dead-line check never passes.
+      return Boolean(context.liveObjectIds) && !context.liveObjectIds!.has(source.vtId);
+    case 'interlock-override':
+      return Boolean(model.overrides?.includes(source.objectId));
   }
 }
 
@@ -220,7 +233,7 @@ export function evaluateCircuit(doc: DrawingDocument, circuit: SecondaryCircuit,
   const deadBecause = !supply?.healthy ? 'supply' : !mcb?.closed ? 'mcb' : undefined;
   const supplied = !deadBecause;
   // A command is only ever applied to its own breaker's contacts.
-  const forThis = context.command && context.command.breakerId !== circuit.breakerId ? { ...context, command: undefined } : context;
+  const forThis = context.command && context.command.breakerId !== circuit.objectId ? { ...context, command: undefined } : context;
   const rungs = circuit.rungs.map((rung): RungEvaluation => {
     const contacts = rung.contacts.map((contact) => ({ id: contact.id, source: contact.source, conducts: contactConducts(doc, model, contact.source, forThis) }));
     const blocking = contacts.find((contact) => !contact.conducts);
@@ -231,7 +244,8 @@ export function evaluateCircuit(doc: DrawingDocument, circuit: SecondaryCircuit,
 }
 
 export function circuitsFor(model: SecondaryModel, breakerId: string, kind?: SecondaryCircuit['kind']): SecondaryCircuit[] {
-  return model.circuits.filter((circuit) => circuit.breakerId === breakerId && (!kind || circuit.kind === kind));
+  // Interlocks need the topology and live in secondary/interlocks.ts.
+  return model.circuits.filter((circuit) => circuit.objectId === breakerId && (!kind || circuit.kind === kind));
 }
 
 /** Is a coil of this kind energised on this breaker in this context? */
@@ -264,6 +278,8 @@ export function describeContact(doc: DrawingDocument, model: SecondaryModel, sou
     case 'command': return `${source.location === 'remote' ? 'remote' : 'local'} ${source.command} command`;
     case 'local-remote': return `${model.switches.find((item) => item.id === source.switchId)?.name ?? 'Local/Remote selector'} at ${source.position === 'remote' ? 'Remote' : 'Local'}`;
     case 'lockout': return `${name(source.objectId)} lockout (86) contact`;
+    case 'voltage-absent': return `${name(source.vtId)} dead-line check`;
+    case 'interlock-override': return `${name(source.objectId)} interlock override key`;
   }
 }
 
@@ -316,6 +332,15 @@ export function setLocalRemote(doc: DrawingDocument, switchId: string, position:
   const item = resolveSecondary(doc).switches.find((entry) => entry.id === switchId);
   if (!item) return doc;
   return withStored(doc, (model) => ({ ...model, switches: upsert(model.switches, { ...item, position }) }));
+}
+
+/** Defeat or restore the interlock on a device with its override key. */
+export function setInterlockOverride(doc: DrawingDocument, objectId: string, defeated: boolean): DrawingDocument {
+  return withStored(doc, (model) => {
+    const current = new Set(model.overrides ?? []);
+    if (defeated) current.add(objectId); else current.delete(objectId);
+    return { ...model, overrides: current.size ? [...current] : undefined };
+  });
 }
 
 export function setSupplyHealthy(doc: DrawingDocument, supplyId: string, healthy: boolean): DrawingDocument {

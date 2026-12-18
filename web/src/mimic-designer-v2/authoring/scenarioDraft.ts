@@ -38,6 +38,7 @@ export const objectiveTypeLabels: Record<ObjectiveType, string> = {
   'clear-fault-using-breaker': 'Clear a fault with a breaker',
   'identify-faulted-component': 'Identify the faulted component',
   'identify-hot-joint': 'Identify a hot joint',
+  'identify-faulty-interlock': 'Find a miswired interlock',
   'explain-protection-trip': 'Observe a protection trip',
   'connect-between': 'Build: connect two points',
   'include-component': 'Build: include equipment',

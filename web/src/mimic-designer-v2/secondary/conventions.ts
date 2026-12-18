@@ -36,7 +36,8 @@ export type DeviceRole = RelayFunctionType | `output:${RelayOutputActionType}` |
 /** Devices on trip and close circuits (secondary/ladder.ts). */
 export type CircuitRole =
   | 'aux-a' | 'aux-b' | 'trip-coil' | 'close-coil' | 'local-remote' | 'local-control' | 'remote-control'
-  | 'mcb' | 'dc-supply' | 'relay-trip-contact' | 'lockout-contact';
+  | 'mcb' | 'dc-supply' | 'relay-trip-contact' | 'lockout-contact'
+  | 'ds-aux-a' | 'ds-aux-b' | 'es-aux-a' | 'es-aux-b' | 'interlock-permissive' | 'voltage-absent' | 'interlock-override';
 
 export interface DeviceLabel {
   /** The convention's code, e.g. "51", "I>". Absent in plain. */
@@ -82,7 +83,14 @@ const table: Record<DeviceRole, Entry> = {
   mcb: { plain: 'Supply MCB', ansi: { code: '72', name: 'DC circuit breaker' }, iec: { code: '-FC', name: 'MCB' } },
   'dc-supply': { plain: 'DC supply', ansi: { code: 'DC', name: 'Station battery' }, iec: { code: '-GB', name: 'Battery' } },
   'relay-trip-contact': { plain: 'Relay trip contact', ansi: { code: '94', name: 'Trip contact' }, iec: { code: '-KF', name: 'Trip contact' } },
-  'lockout-contact': { plain: 'Lockout contact', ansi: { code: '86', name: 'Lockout (NC)' }, iec: { code: '-KF', name: 'Lockout NC' } }
+  'lockout-contact': { plain: 'Lockout contact', ansi: { code: '86', name: 'Lockout (NC)' }, iec: { code: '-KF', name: 'Lockout NC' } },
+  'ds-aux-a': { plain: 'Disconnector closed contact', ansi: { code: '89a', name: 'Disconnector aux (NO)' }, iec: { code: '-QB', name: 'Aux NO' } },
+  'ds-aux-b': { plain: 'Disconnector open contact', ansi: { code: '89b', name: 'Disconnector aux (NC)' }, iec: { code: '-QB', name: 'Aux NC' } },
+  'es-aux-a': { plain: 'Earth switch closed contact', ansi: { code: '57a', name: 'Earth switch aux (NO)' }, iec: { code: '-QC', name: 'Aux NO' } },
+  'es-aux-b': { plain: 'Earth switch open contact', ansi: { code: '57b', name: 'Earth switch aux (NC)' }, iec: { code: '-QC', name: 'Aux NC' } },
+  'interlock-permissive': { plain: 'Interlock permissive', ansi: { code: '3', name: 'Interlocking relay' }, iec: { code: '-KF', name: 'Interlock release' } },
+  'voltage-absent': { plain: 'Dead-line check', ansi: { code: '27', name: 'Dead-line check' }, iec: { code: '-BE', name: 'U< no volts' } },
+  'interlock-override': { plain: 'Interlock override key', ansi: { code: '43IO', name: 'Interlock override' }, iec: { code: '-SF3', name: 'Override key' } }
 };
 
 export const deviceRoles = Object.keys(table) as DeviceRole[];

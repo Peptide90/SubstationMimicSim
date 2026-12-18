@@ -227,7 +227,7 @@ remote command is refused while the bay is in Local and says so. Not yet done fr
 CT/VT secondaries as circuit elements (relays still read the primary model); and the
 interlocking part of item 3 belongs to Phase C.
 
-### Phase C — Interlocking schemes (M)
+### Phase C — Interlocking schemes (M) — **done**
 
 First because switching is the original purpose of the tool, and every existing switching
 lesson gets better.
@@ -241,6 +241,31 @@ lesson gets better.
 
 **Exit:** a lesson where the interlocking is wrong, and the learner finds out why on the sheet.
 
+*Delivered:* `secondary/interlocks.ts` generates one interlock rung per disconnector and earth
+switch from the topology. A disconnector needs its bay breaker open (only breakers reached
+without crossing a busbar, so a bus coupler is never required) and the earth switches either
+side of it open; an earth switch needs every disconnector and breaker bounding its section
+open, plus a VT dead-line check where the section has a VT. Each rung has a parallel override
+key. The rungs are fed from an interlocking MCB on the station battery, so losing it blocks
+all switching — fail safe. `operateDevice` asks the interlock before moving a disconnector or
+earth switch, and a refusal names the contacts holding it ("F1 ES2 interlocked: F1 DS2 is
+closed"). The old hard-coded refusals are gone: physics stays in the engine, so a defeated or
+miswired interlock lets an earth switch close onto live plant and arc, and a disconnector
+closed live onto earth now arcs too. A refused operation is not graded as wrong; inserting an
+override key is logged as an alarm and graded as a wrong operation.
+
+Protect gained sheet P-02 Interlocking, with live wiring, the override keys operable on the
+sheet, and an inspector for the selected interlock listing what it requires. In the control
+room a refused command shows SHOW INTERLOCK, which opens the sheet with the rung highlighted.
+A scenario can carry its own secondary model (`initialSecondary`); a stored interlock circuit
+replaces the generated one, which is how a lesson ships a wrong scheme. New lesson **Find the
+faulty interlock** (the F1 ES2 interlock watches DS1 instead of DS2; the learner reports it,
+then earths the line correctly without defeating anything), and the existing earth switch
+interlock lesson was rewritten around the new refusals.
+
+Item 3 is delivered as override keys only. Key interlocks that move between locks (open
+question below) are deferred: a simplified permissive covers the teaching for now.
+
 ### Phase D — DC, trip and close circuits, and Local/Remote (M)
 
 Gives the secondary side consequences.
@@ -249,11 +274,22 @@ Gives the secondary side consequences.
    battery and per-circuit MCBs exist from Phase B; chargers and distribution boards do not.)
 2. ~~Protection trips travel through the trip circuit~~ — delivered in Phase B.
 3. ~~Local/Remote control switches~~ — delivered in Phase B.
-4. Trip circuit supervision and DC failure alarms: today a dead circuit is visible on its
-   sheet but raises no alarm, so the failure is found only when a trip fails.
+4. ~~Trip circuit supervision and DC failure alarms~~ — delivered with Phase C. Standing
+   alarms are derived from the secondary state: TCS per trip circuit, DC supply fail, close
+   supply MCB off, bay in Local, interlocking supply lost and interlock defeated. They sit at
+   the top of the control room alarm list until the condition clears.
 5. Reshape the generic scheme to the user's trip circuit drawings.
 
 **Exit:** the lesson "the breaker failed to trip — find out why" works at Apprentice and above.
+*Met:* **The breaker that did not trip** starts in the control room with an earth fault, a
+tripped relay, a closed breaker and a standing TCS alarm; the learner finds the open trip MCB
+on the Protect sheet, and closing it lets the still-tripped relay open the breaker.
+
+Found while doing this: the app never ran the protection engine — Start only set a flag, and
+relays were stepped only in tests. A real-time loop now steps protection four times a second
+while the simulation runs or a scenario is loaded, and a step that changes nothing returns the
+same document, so it costs no re-render. Lessons can now switch between Operate and Protect,
+so a lesson can start in the control room and end on a sheet.
 
 ### Phase E — Protection in depth (L)
 
@@ -423,12 +459,14 @@ The setting is saved with the drawing, alongside the primary labelling scheme.
 - **National Grid secondary labels.** Decision 5.11 needs the National Grid entry for each
   secondary device role in `secondary/conventions.ts` — now including the circuit devices
   (auxiliary contacts, trip and close coils, Local/Remote, control switch, remote control,
-  MCB, battery, relay trip contact, lockout contact); until then the option is shown but
+  MCB, battery, relay trip contact, lockout contact) and the interlocking roles (disconnector
+  and earth switch auxiliaries, interlock permissive, dead-line check, override key); until then the option is shown but
   unavailable.
 - **Trip and close scheme drawings.** The generic scheme is a placeholder; the user's drawings
   will set the real contacts, their order, and anything missing (e.g. trip circuit
   supervision, anti-pumping, spring-charged interlock).
-- **Key interlocks (Phase C).** Model them as keys that physically move between locks, or
-  as a simplified permissive? The first teaches more and costs more.
+- **Key interlocks.** Phase C shipped override keys and electrical interlocks only. Keys that
+  physically move between locks (trapped-key schemes) teach more and cost more; deferred
+  until a lesson needs them.
 - **Intertrips between substations (Phase E).** Real intertrips run between sites. Does a
   document need to hold two substations, or is a remote end represented as an interface?

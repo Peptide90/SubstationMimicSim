@@ -41,6 +41,8 @@ export function resetScenario(doc: DrawingDocument, scenario: ScenarioDefinition
     faults: scenario.faults,
     relays: scenario.relays,
     protection: scenario.protection ?? doc.protection,
+    // Override keys come out and MCBs go back to how the scenario set them.
+    secondary: scenario.initialSecondary,
     objects: {
       ...doc.objects,
       symbols: doc.objects.symbols.map((symbol) => ({
@@ -66,7 +68,7 @@ export function resetScenario(doc: DrawingDocument, scenario: ScenarioDefinition
     },
     operationEvents: [
       ...doc.operationEvents,
-      { id: `event-${now}`, timestamp: new Date(now).toISOString(), message: `Scenario reset: ${scenario.name}` }
+      { id: `event-${now}`, timestamp: new Date(now).toISOString(), message: `Scenario reset: ${scenario.name}`, severity: 'scenario' as const }
     ]
   })!;
 }
@@ -265,6 +267,9 @@ function evaluateObjective(objective: ScenarioObjective, doc: DrawingDocument, o
     const symbol = doc.objects.symbols.find((item) => item.id === targetId);
     return { ...objective, completed: Boolean(symbol?.simulation?.identified && symbol.simulation.faulted) };
   }
+  if (objective.type === 'identify-faulty-interlock') {
+    return { ...objective, completed: eventsSinceReset(doc).some((event) => event.source === 'interlock-report' && event.targetObjectId === targetId) };
+  }
   if (objective.type === 'identify-hot-joint') {
     const targetIds = [targetId, ...(objective.targetTopologyBranchId ? [objective.targetTopologyBranchId] : [])].filter(Boolean) as string[];
     const hot = doc.hotJoints.some((joint) => targetIds.includes(joint.targetObjectId ?? '') && joint.active);
@@ -355,4 +360,12 @@ function appendReplay(scenario: ScenarioDefinition, action: ScenarioReplayStep['
     ...scenario,
     replayLog: [...(scenario.replayLog ?? []), { id: `replay-${Date.now()}-${Math.floor(Math.random() * 9999)}`, atMs, action, targetObjectId, message }]
   };
+}
+
+/** Events logged since the scenario last started or reset. */
+function eventsSinceReset(doc: DrawingDocument) {
+  const events = doc.operationEvents;
+  let start = 0;
+  events.forEach((event, index) => { if (event.message.startsWith('Scenario reset')) start = index + 1; });
+  return events.slice(start);
 }

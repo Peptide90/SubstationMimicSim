@@ -358,3 +358,9 @@
 .mimic-v2-ladder-supply .cell.long { stroke-width:3; }
 .mimic-v2-ladder-supply.failed .cell { stroke:#9a9a9a; stroke-dasharray:3 2; }
 .mimic-v2-sheet-index select { max-width:240px; }
+.mimic-v2-ladder-highlight { fill:rgba(0,120,212,.07); stroke:#0078d4; stroke-width:1.5; stroke-dasharray:5 3; }
+.mimic-v2-hmi-link { margin-top:6px; background:transparent; color:inherit; border:1px solid currentColor; font:inherit; font-size:11px; letter-spacing:.08em; padding:4px 8px; cursor:pointer; }
+.mimic-v2-ladder-tcs { font-size:11px; font-weight:700; letter-spacing:.06em; }
+.mimic-v2-ladder-tcs.healthy { fill:#1f7a3a; }
+.mimic-v2-ladder-tcs.alarm { fill:#c0262d; }
+.mimic-v2-sheet-float { position:absolute; right:16px; top:76px; width:300px; z-index:20; }

@@ -78,17 +78,22 @@ export function applyRelayProtectionStep(doc: DrawingDocument, simulation: Simul
   });
 
   const allOpened = new Set([...openedBreakers, ...backupBreakers]);
+  const name = (id: string) => doc.objects.symbols.find((symbol) => symbol.id === id)?.label?.text?.trim() || id;
+  // A relay that stays tripped is re-evaluated every step (the real-time loop runs several times a second), so a
+  // failure that persists is logged once per trip, not once per step.
+  const trippedSince = doc.relays.filter((relay) => relay.state === 'tripped' && relay.trippedAt).map((relay) => relay.trippedAt as string).sort()[0];
+  const alreadyLogged = new Set(trippedSince ? doc.operationEvents.filter((event) => event.timestamp >= trippedSince).map((event) => event.message) : []);
   const events = [
     ...doc.relays.flatMap((relay) => {
       const nextRelay = relays.find((item) => item.id === relay.id);
       if (!nextRelay || nextRelay.state === relay.state) return [];
       return [`${nextRelay.name} ${nextRelay.state}`];
     }),
-    ...[...openedBreakers].map((id) => `Relay trip opened ${id}`),
-    ...[...failedBreakers].map((id) => `Breaker fail detected on ${id}`),
-    ...[...backupBreakers].map((id) => `Backup trip opened ${id}`),
-    ...[...failedBackups].map((id) => `Backup trip failed on ${id}`)
-  ];
+    ...[...openedBreakers].map((id) => `Relay trip opened ${name(id)}`),
+    ...[...failedBreakers].map((id) => `Breaker fail detected on ${name(id)}`),
+    ...[...backupBreakers].map((id) => `Backup trip opened ${name(id)}`),
+    ...[...failedBackups].map((id) => `Backup trip failed on ${name(id)}`)
+  ].filter((message) => !alreadyLogged.has(message));
 
   return {
     doc: {
@@ -257,4 +262,18 @@ function breakerWillFail(doc: DrawingDocument, breakerId: string, relayId: strin
 function breakerDamaged(doc: DrawingDocument, breakerId: string): boolean {
   const breaker = doc.objects.symbols.find((symbol): symbol is ElectricalSymbol => symbol.id === breakerId);
   return Boolean(breaker?.simulation?.damaged);
+}
+
+/**
+ * One real-time protection step over the whole document. Returns the same
+ * document when nothing changed, so a running simulation does not re-render
+ * every tick.
+ */
+export function stepProtection(doc: DrawingDocument, simulation: SimulationDerivedState, now = Date.now()): DrawingDocument {
+  if (!doc.relays.length) return doc;
+  const next = applyRelayProtectionStep(doc, simulation, now).doc;
+  const relayKey = (d: DrawingDocument) => d.relays.map((relay) => `${relay.state}|${relay.pickedUpAt ?? ''}|${(relay.functions ?? []).map((fn) => fn.state).join(',')}`).join(';');
+  const plantKey = (d: DrawingDocument) => d.objects.symbols.map((symbol) => `${symbol.operation?.switchState}|${symbol.operation?.tripped}`).join(';');
+  if (next.operationEvents.length === doc.operationEvents.length && relayKey(next) === relayKey(doc) && plantKey(next) === plantKey(doc)) return doc;
+  return next;
 }

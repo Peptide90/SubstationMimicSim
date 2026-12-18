@@ -1,4 +1,4 @@
-import type { BusbarSegment, ConductorPath, DrawingDocument, ElectricalSymbol, FaultMetadata, HotJointMetadata, Phase, PowerFlowMetadata, ProtectionElement, ProtectionZone, RelayFunction, RelayInput, RelayOutputAction, RelaySettings, ScenarioDefinition, SecondaryModel } from '../drawing/model';
+import type { BusbarSegment, ConductorPath, DrawingDocument, ElectricalSymbol, FaultMetadata, HotJointMetadata, Phase, PowerFlowMetadata, ProtectionElement, ProtectionZone, RelayFunction, RelayInput, RelayOutputAction, RelaySettings, ScenarioDefinition, SecondaryCircuit, SecondaryModel } from '../drawing/model';
 
 export const MIMIC_DESIGNER_V2_SCHEMA_VERSION = 7;
 
@@ -392,6 +392,11 @@ function migrateSecondary(input?: Partial<SecondaryModel>): SecondaryModel | und
     supplies: (input.supplies ?? []).map((supply) => ({ ...supply, healthy: supply.healthy !== false })),
     mcbs: (input.mcbs ?? []).map((mcb) => ({ ...mcb, closed: mcb.closed !== false })),
     switches: (input.switches ?? []).map((item) => ({ ...item, position: item.position === 'local' ? 'local' : 'remote' })),
-    circuits: (input.circuits ?? []).map((circuit) => ({ ...circuit, rungs: circuit.rungs ?? [] }))
+    // Circuits saved before interlocks named their plant breakerId.
+    circuits: (input.circuits ?? []).map((circuit) => {
+      const { breakerId, ...rest } = circuit as SecondaryCircuit & { breakerId?: string };
+      return { ...rest, objectId: rest.objectId ?? breakerId ?? '', rungs: rest.rungs ?? [] };
+    }),
+    overrides: input.overrides?.length ? [...input.overrides] : undefined
   };
 }

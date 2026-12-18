@@ -155,6 +155,8 @@ describe('commands through the circuits', () => {
 });
 
 describe('protection through the trip circuit', () => {
+  const label = (doc: DrawingDocument, id: string) => doc.objects.symbols.find((symbol) => symbol.id === id)?.label?.text?.trim() || id;
+
   function trip(base: DrawingDocument, extraSteps = 0): DrawingDocument {
     const doc = { ...base, relays: base.relays.map((relay) => ({ ...relay, pickupCurrentA: 1, functions: relay.functions!.map((fn) => ({ ...fn, pickupThreshold: 1 })) })) };
     let next = applyRelayProtectionStep(doc, derive(doc), 0).doc;
@@ -173,24 +175,28 @@ describe('protection through the trip circuit', () => {
     expect(tripped.relays[0].state).toBe('tripped');
     expect(state(tripped, 'ex-bf-cb')).toBe('closed');
     expect(state(tripped, 'ex-bf-backup-cb')).toBe('open');
-    expect(tripped.operationEvents.some((event) => event.message === 'Breaker fail detected on ex-bf-cb')).toBe(true);
+    expect(tripped.operationEvents.some((event) => event.message === `Breaker fail detected on ${label(tripped, 'ex-bf-cb')}`)).toBe(true);
   });
 
   it('loses the backup trip too when the station battery is lost', () => {
     const base = setSupplyHealthy(example('example-breaker-fail-backup'), STATION_DC_SUPPLY_ID, false);
-    const tripped = trip(base, 1);
+    const tripped = trip(base, 4);
     expect(state(tripped, 'ex-bf-cb')).toBe('closed');
     expect(state(tripped, 'ex-bf-backup-cb')).toBe('closed');
-    expect(tripped.operationEvents.some((event) => event.message === 'Backup trip failed on ex-bf-backup-cb')).toBe(true);
+    // The relay stays tripped and is stepped repeatedly; each failure is logged once per trip, not once per step.
+    const count = (message: string) => tripped.operationEvents.filter((event) => event.message === message).length;
+    expect(count(`Backup trip failed on ${label(tripped, 'ex-bf-backup-cb')}`)).toBe(1);
+    expect(count(`Breaker fail detected on ${label(tripped, 'ex-bf-cb')}`)).toBe(1);
   });
 });
 
 describe('trip and close sheets', () => {
-  it('indexes the block diagram first, then one sheet per breaker', () => {
+  it('indexes the block diagram, the interlocking, then one sheet per breaker', () => {
     const doc = example('example-breaker-fail-backup');
     const index = protectSheetIndex(doc);
-    expect(index[0]).toMatchObject({ number: 'P-01', id: 'protection-block-diagram' });
-    expect(index.slice(1).map((entry) => entry.breakerId)).toEqual(breakers(doc).map((breaker) => breaker.id));
+    expect(index.slice(0, 2)).toMatchObject([{ number: 'P-01', id: 'protection-block-diagram' }, { number: 'P-02', id: 'interlocking' }]);
+    expect(index.slice(2).map((entry) => entry.breakerId)).toEqual(breakers(doc).map((breaker) => breaker.id));
+    expect(index[2].number).toBe('P-03');
   });
 
   it('draws current only as far as it reaches', () => {

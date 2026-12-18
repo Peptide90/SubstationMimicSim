@@ -41,7 +41,7 @@ export function AlarmList({ alarms, nameOf, onAcknowledge, onAcknowledgeAll }: {
       <div className='mimic-v2-hmi-alarm-rows'>
         {alarms.length ? alarms.slice(0, 60).map((alarm) => (
           <button key={alarm.id} type='button' className={`mimic-v2-hmi-alarm p${alarm.priority} ${alarm.acknowledged ? 'acked' : 'unacked'}`} title={alarm.acknowledged ? 'Acknowledged' : 'Click to acknowledge'} onClick={() => onAcknowledge(alarm.id)}>
-            <span>{clock(alarm.time)}</span>
+            <span>{alarm.standing ? 'STANDING' : clock(alarm.time)}</span>
             <b>{priorityLabel[alarm.priority]}</b>
             <em>{nameOf(alarm.source)}</em>
             <span>{alarm.text}</span>
@@ -56,13 +56,15 @@ export function AlarmList({ alarms, nameOf, onAcknowledge, onAcknowledgeAll }: {
  * Select-before-operate: choose the device, choose the action, then execute.
  * Nothing moves on a single click, as in a real control system.
  */
-export function ControlPanel({ symbol, result, controlLocation, onExecute, onClose }: {
+export function ControlPanel({ symbol, result, controlLocation, onExecute, onClose, onShowInterlock }: {
   symbol: ElectricalSymbol;
   result?: string;
   /** A breaker's Local/Remote selector: commands from here are remote. */
   controlLocation?: 'local' | 'remote';
   onExecute: () => void;
   onClose: () => void;
+  /** When an interlock refused the command: open the rung that held it. */
+  onShowInterlock?: () => void;
 }) {
   const [armed, setArmed] = useState(false);
   const state = symbol.operation?.switchState ?? 'open';
@@ -91,6 +93,7 @@ export function ControlPanel({ symbol, result, controlLocation, onExecute, onClo
         </div>
       )}
       {result && <p className='mimic-v2-hmi-result'>{result}</p>}
+      {onShowInterlock && <button type='button' className='mimic-v2-hmi-link' onClick={onShowInterlock}>SHOW INTERLOCK</button>}
     </section>
   );
 }

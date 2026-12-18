@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { setInterlockOverride } from '../secondary/ladder';
 import { migrateDrawingDocument } from '../schema/documentSchema';
 import { PARALLEL_FAULT_TARGET, portedExercises } from '../scenarios/portedChallenges';
 import { extractTopology } from '../topology/extractTopology';
@@ -36,9 +37,19 @@ describe('connect the line (tutorial-1)', () => {
     expect(game.scenario.wrongOperationCount).toBe(0);
   });
 
-  it('counts energising with a disconnector as a wrong operation', () => {
+  it('interlocks energising with a disconnector, so it never happens', () => {
     const game = play('tutorial-1').build(exercise('tutorial-1').solvedDrawing!());
     game.operateAll('cl-ds1', 'cl-cb', 'cl-ds2');
+    expect(game.doc.operationEvents.at(-1)?.message).toMatch(/DS2 interlocked: .*CB is closed/);
+    expect(game.doc.objects.symbols.find((symbol) => symbol.id === 'cl-ds2')?.operation?.switchState).not.toBe('closed');
+    expect(game.scenario.wrongOperationCount).toBe(0);
+  });
+
+  it('still counts it as a wrong operation if the interlock is defeated to do it', () => {
+    const game = play('tutorial-1').build(exercise('tutorial-1').solvedDrawing!());
+    game.operateAll('cl-ds1', 'cl-cb');
+    game.doc = setInterlockOverride(game.doc, 'cl-ds2', true);
+    game.operate('cl-ds2');
     expect(game.scenario.wrongOperationCount).toBe(1);
   });
 });
@@ -68,9 +79,17 @@ describe('isolate then earth (tutorial-3)', () => {
     expect(game.scenario.wrongOperationCount).toBe(0);
   });
 
-  it('fails the learner who closes the source-side earth', () => {
+  it('interlocks the source-side earth while its disconnector is closed', () => {
     const game = play('tutorial-3');
     game.operateAll('radial-cb', 'radial-ds2', 'radial-es1');
+    expect(game.doc.operationEvents.at(-1)?.message).toMatch(/ES1 interlocked: F1 DS1 is closed/);
+    expect(game.result.failed).toBeFalsy();
+  });
+
+  it('fails the learner who opens the source disconnector and earths the live source side', () => {
+    // The generic scheme has no VT on that section to make a dead-line check, so nothing stops it.
+    const game = play('tutorial-3');
+    game.operateAll('radial-cb', 'radial-ds2', 'radial-ds1', 'radial-es1');
     expect(game.result.failed).toBe(true);
   });
 });
@@ -178,11 +197,12 @@ describe('switching with a fault on the network', () => {
     expect(result.reason).not.toMatch(/arced/);
   });
 
-  it('still arcs an earth closed onto the live faulted section', () => {
+  it('interlocks an earth onto the live faulted section, and arcs if the interlock is defeated', () => {
     const game = faulted();
     game.operate('pa-cb');
-    const result = operateDevice(game.doc, extractTopology(game.doc), 'pa-es');
-    expect(result.reason).toMatch(/arced/);
+    expect(operateDevice(game.doc, extractTopology(game.doc), 'pa-es').reason).toMatch(/interlocked/);
+    const defeated = setInterlockOverride(game.doc, 'pa-es', true);
+    expect(operateDevice(defeated, extractTopology(defeated), 'pa-es').reason).toMatch(/arced/);
   });
 
   it('does not let an uncleared fault interlock switchgear on a separate network', () => {

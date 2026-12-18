@@ -6,6 +6,7 @@ import { extractTopology } from '../topology/extractTopology';
 import { deriveOperationState, operateDevice } from '../topology/operation';
 import { buildRun, link } from '../scenarios/exerciseLayout';
 import { symbolsInIsland } from '../scenarios/buildObjectives';
+import { setInterlockOverride } from '../secondary/ladder';
 
 const docOf = (parts: Pick<ReturnType<typeof buildRun>, 'symbols' | 'conductors'>[]): DrawingDocument =>
   migrateDrawingDocument(createBaseDocument('layout-test', 'layout', {
@@ -47,9 +48,11 @@ describe('buildRun', () => {
     expect(island).toEqual(['cb', 'ct', 'ds1', 'ds2', 'es1', 'es2', 'load', 'src', 'vt']);
   });
 
-  it('wires earth taps electrically: closing a live earth arcs', () => {
+  it('wires earth taps electrically: closing a live earth arcs once its interlock is defeated', () => {
     const doc = docOf([row()]);
-    expect(operateDevice(doc, extractTopology(doc), 'es2').reason).toMatch(/arced/);
+    expect(operateDevice(doc, extractTopology(doc), 'es2').reason).toMatch(/interlocked/);
+    const defeated = setInterlockOverride(doc, 'es2', true);
+    expect(operateDevice(defeated, extractTopology(defeated), 'es2').reason).toMatch(/arced/);
   });
 
   it('builds vertical columns the same way', () => {

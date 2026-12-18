@@ -32,7 +32,7 @@ export class Play {
     const result = operateDevice(this.doc, topology, id);
     this.doc = migrateDrawingDocument(result.doc)!;
     const event = this.doc.operationEvents[this.doc.operationEvents.length - 1];
-    this.scenario = recordScenarioOperation(this.scenario, event, onLoad || event.message.toLowerCase().includes('arced'));
+    this.scenario = recordScenarioOperation(this.scenario, event, (onLoad && !result.refused) || event.message.toLowerCase().includes('arced'));
     return this.evaluate();
   }
 

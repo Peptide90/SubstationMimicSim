@@ -285,6 +285,8 @@ export interface ScenarioObjective {
     | 'clear-fault-using-breaker'
     | 'identify-faulted-component'
     | 'identify-hot-joint'
+    /** Report the device whose interlock is miswired, from the interlocking sheet. */
+    | 'identify-faulty-interlock'
     | 'explain-protection-trip'
     | 'maintain-no-live-earth-conflict'
     // Build objectives: grade constructing a drawing, not just operating one.
@@ -505,6 +507,8 @@ export interface ScenarioDefinition {
   /** The Operate view it opens in, when not locked by restrictions.operateView. */
   preferredOperateView?: 'substation' | 'control-room';
   /** Formal switching instruction sheets issued for this scenario. */
+  /** Secondary state the scenario starts from: custom (even deliberately wrong) circuits, MCBs, overrides. */
+  initialSecondary?: SecondaryModel;
   switchingSheets?: SwitchingSheet[];
   /** Instructions confirmed so far, per sheet id, in confirmation order. */
   switchingProgress?: Record<string, SwitchingInstructionProgress[]>;
@@ -668,7 +672,11 @@ export type ContactSource =
   /** A Local/Remote selector contact, conducting in the given position. */
   | { kind: 'local-remote'; switchId: string; position: ControlLocation }
   /** Lockout relay (86) normally closed contact; opens when the breaker is locked out. */
-  | { kind: 'lockout'; objectId: string };
+  | { kind: 'lockout'; objectId: string }
+  /** A VT's no-volts contact: conducts while the VT measures no voltage (a dead-line check). */
+  | { kind: 'voltage-absent'; vtId: string }
+  /** An interlock override key switch: conducts while the interlock on objectId is defeated. */
+  | { kind: 'interlock-override'; objectId: string };
 
 export interface RungContact {
   id: string;
@@ -676,7 +684,8 @@ export interface RungContact {
 }
 
 export interface RungCoil {
-  kind: 'trip-coil' | 'close-coil';
+  /** An interlock permissive allows its device to be operated while energised. */
+  kind: 'trip-coil' | 'close-coil' | 'interlock-permissive';
   objectId: string;
 }
 
@@ -686,11 +695,14 @@ export interface Rung {
   coil: RungCoil;
 }
 
+export type SecondaryCircuitKind = 'trip' | 'close' | 'interlock';
+
 export interface SecondaryCircuit {
   id: string;
   name: string;
-  kind: 'trip' | 'close';
-  breakerId: string;
+  kind: SecondaryCircuitKind;
+  /** The plant this circuit operates or permits: a breaker for trip and close, a disconnector or earth switch for an interlock. */
+  objectId: string;
   mcbId: string;
   rungs: Rung[];
   /** True for circuits produced from the generic standard scheme. */
@@ -703,6 +715,8 @@ export interface SecondaryModel {
   switches: LocalRemoteSwitch[];
   /** Custom circuits only; generated ones are rebuilt from the relays every time. */
   circuits: SecondaryCircuit[];
+  /** Devices whose interlock is defeated by an override key. */
+  overrides?: string[];
 }
 
 export interface DrawingDocument {

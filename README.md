@@ -31,7 +31,7 @@ in any of them.
 **Simulation**
 - Topology extraction, islanding and energisation tracing
 - Per-phase power flow, voltage and current values, thermal state
-- Earthing, live/earth conflict detection, arc and interlock refusal on illegal operations
+- Earthing, live/earth conflict detection, and arcing on illegal operations
 - Faults: phase-earth, phase-phase, three-phase, transient, high-impedance, hot joints
 - Protection relays: functions, inputs, outputs, zones, breaker-fail and intertrip
 - SCADA-style operational event log
@@ -54,6 +54,12 @@ in any of them.
 - Protection trips and control-room commands travel through the circuits: an open MCB, lost
   battery, Local/Remote at Local or an operated lockout stops them, and says which
 - MCBs, the station battery and Local/Remote selectors operable from the sheet
+- Generated interlocking for every disconnector and earth switch, drawn on its own sheet: a
+  refused operation names the contact that held it, and the control room links to the rung.
+  An override key defeats it (logged and graded), and the physics still arcs if that was wrong
+- Standing alarms from the secondary side: trip circuit supervision, DC supply fail, bay in
+  Local, interlocking supply lost, interlock defeated
+- Protection runs in real time while the simulation runs or a lesson is loaded
 
 **Authoring**
 - In-app scenario editor with live validation, "try it" as a learner, and shareable
@@ -70,8 +76,8 @@ Tracked in [docs/PLATFORM-PLAN.md](docs/PLATFORM-PLAN.md):
 - The protection engine is far richer than the UI exposes (the relay input/output
   manager panels are currently disabled in the build)
 - Trip and close circuits use a generic standard scheme until real scheme drawings replace
-  it; interlocking and DC distribution sheets are still to come
-- A dead trip circuit raises no alarm yet (no trip circuit supervision)
+  it; there is no DC distribution sheet yet (one battery, one MCB per circuit)
+- Interlocks are electrical permissives with override keys; trapped-key schemes are not modelled
 - Overcurrent relays cannot yet trip on faults, because faults do not raise current
 - Animation has no camera or annotation keyframes
 - Timed scenario events are not yet editable in the scenario editor

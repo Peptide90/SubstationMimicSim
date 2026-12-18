@@ -10,6 +10,10 @@ type Props = {
   onToggleMcb: (mcbId: string, closed: boolean) => void;
   onToggleSupply: (supplyId: string, healthy: boolean) => void;
   onAction: (action: ElementAction) => void;
+  /** Rungs acting on these objects are highlighted. */
+  highlightObjectIds?: string[];
+  /** Selecting a coil selects the plant it acts on. */
+  onSelectCoil?: (objectId: string) => void;
 };
 
 const WIDTH = 980;
@@ -26,7 +30,7 @@ const short = (text: string, max: number) => (text.length > max ? `${text.slice(
 
 function Contact({ element, x, y, onAction }: { element: SheetElement; x: number; y: number; onAction: (action: ElementAction) => void }) {
   const clickable = Boolean(element.action);
-  const title = `${element.code ? `${element.code} ` : ''}${element.name}${element.detail ? ` — ${element.detail}` : ''}: ${element.conducts ? 'closed' : 'open'}${element.action?.kind === 'toggle-local-remote' ? ' (select to switch Local/Remote)' : element.action?.kind === 'command' ? ` (select to issue a ${element.action.location} ${element.action.command})` : ''}`;
+  const title = `${element.code ? `${element.code} ` : ''}${element.name}${element.detail ? ` — ${element.detail}` : ''}: ${element.conducts ? 'closed' : 'open'}${element.action?.kind === 'toggle-local-remote' ? ' (select to switch Local/Remote)' : element.action?.kind === 'command' ? ` (select to issue a ${element.action.location} ${element.action.command})` : element.action?.kind === 'toggle-override' ? ' (select to insert or remove the override key)' : ''}`;
   return (
     <g
       className={`mimic-v2-ladder-contact ${element.conducts ? 'conducts' : 'open'} ${element.live ? 'live' : ''} ${clickable ? 'clickable' : ''}`}
@@ -48,14 +52,14 @@ function Contact({ element, x, y, onAction }: { element: SheetElement; x: number
   );
 }
 
-function Circuit({ circuit, top, onToggleMcb, onToggleSupply, onAction }: { circuit: SheetCircuit; top: number } & Omit<Props, 'sheet' | 'number' | 'site' | 'tier'>) {
+function Circuit({ circuit, top, onToggleMcb, onToggleSupply, onAction, highlightObjectIds, onSelectCoil }: { circuit: SheetCircuit; top: number } & Omit<Props, 'sheet' | 'number' | 'site' | 'tier'>) {
   const railTop = top + HEADER - 16;
   const railBottom = top + HEADER + Math.max(circuit.rungs.length - 1, 0) * RUNG_GAP + 20;
   const live = circuit.supplied;
   const supplyLive = circuit.supply.healthy;
   return (
     <g className='mimic-v2-ladder-circuit'>
-      <text className='mimic-v2-ladder-heading' x={30} y={top + 16}>{circuit.kind === 'trip' ? 'TRIP CIRCUIT' : 'CLOSE CIRCUIT'} · {circuit.name.toUpperCase()}</text>
+      <text className='mimic-v2-ladder-heading' x={30} y={top + 16}>{circuit.kind === 'trip' ? 'TRIP CIRCUIT · ' : circuit.kind === 'close' ? 'CLOSE CIRCUIT · ' : ''}{circuit.name.toUpperCase()}</text>
       {/* Supply and MCB feeding the positive rail. */}
       <g className={`mimic-v2-ladder-supply ${supplyLive ? 'healthy' : 'failed'}`} transform={`translate(${POS_X - 50},${top + 54})`} onMouseDown={(event) => { event.stopPropagation(); onToggleSupply(circuit.supply.id, !circuit.supply.healthy); }} role='button' aria-label={`${circuit.supply.detail}: ${supplyLive ? 'healthy' : 'lost'}. Select to ${supplyLive ? 'fail' : 'restore'} it.`}>
         <title>{`${circuit.supply.detail}: ${supplyLive ? 'healthy' : 'lost'} — select to ${supplyLive ? 'fail' : 'restore'}`}</title>
@@ -90,19 +94,22 @@ function Circuit({ circuit, top, onToggleMcb, onToggleSupply, onAction }: { circ
         });
         segments.push({ x1: from, x2: COIL_X - 18, live: rung.energised });
         return (
-          <g key={rung.id} className='mimic-v2-ladder-rung'>
+          <g key={rung.id} className={`mimic-v2-ladder-rung ${highlightObjectIds?.includes(rung.objectId) ? 'highlight' : ''}`}>
+            {highlightObjectIds?.includes(rung.objectId) && <rect className='mimic-v2-ladder-highlight' x={POS_X + 4} y={y - 46} width={NEG_X - POS_X - 8} height={84} rx={6} />}
             {segments.map((segment, segmentIndex) => <line key={segmentIndex} className={`mimic-v2-ladder-wire ${segment.live ? 'live' : ''}`} x1={segment.x1} y1={y} x2={segment.x2} y2={y} />)}
             {rung.elements.map((element, elementIndex) => <Contact key={element.id} element={element} x={xs[elementIndex]} y={y} onAction={onAction} />)}
-            <g className={`mimic-v2-ladder-coil ${rung.energised ? 'energised' : ''}`} transform={`translate(${COIL_X},${y})`}>
+            <g className={`mimic-v2-ladder-coil ${rung.energised ? 'energised' : ''} ${onSelectCoil ? 'clickable' : ''}`} transform={`translate(${COIL_X},${y})`} onMouseDown={onSelectCoil ? (event) => { event.stopPropagation(); onSelectCoil(rung.objectId); } : undefined} role={onSelectCoil ? 'button' : undefined} aria-label={`${rung.coil.name}${rung.coil.detail ? ` ${rung.coil.detail}` : ''}`}>
               <title>{`${rung.coil.code ? `${rung.coil.code} ` : ''}${rung.coil.name}: ${rung.energised ? 'energised' : 'not energised'}`}</title>
               <circle r={18} />
-              <text y={4} textAnchor='middle' className='code'>{rung.coil.code ?? (rung.coil.role === 'trip-coil' ? 'TC' : 'CC')}</text>
+              <text y={4} textAnchor='middle' className='code'>{rung.coil.code ?? (rung.coil.role === 'trip-coil' ? 'TC' : rung.coil.role === 'close-coil' ? 'CC' : 'IL')}</text>
               <text y={-26} textAnchor='middle' className='name'>{rung.coil.name}</text>
+              {rung.coil.detail && <text y={32} textAnchor='middle' className='detail'>{short(rung.coil.detail, 20)}</text>}
             </g>
             <line className={`mimic-v2-ladder-wire ${rung.energised ? 'live' : ''}`} x1={COIL_X + 18} y1={y} x2={NEG_X} y2={y} />
           </g>
         );
       })}
+      {circuit.supervision && <text className={`mimic-v2-ladder-tcs ${circuit.supervision}`} x={NEG_X} y={top + 34} textAnchor='end'><title>Trip circuit supervision watches this circuit and alarms in the control room when it could not trip the breaker.</title>{circuit.supervision === 'healthy' ? 'TCS: HEALTHY' : 'TCS: ALARM'}</text>}
       {circuit.deadBecause && <text className='mimic-v2-ladder-dead' x={NEG_X} y={top + 18} textAnchor='end'>{circuit.deadBecause === 'supply' ? 'DC SUPPLY LOST — CIRCUIT DEAD' : 'MCB OFF — CIRCUIT DEAD'}</text>}
     </g>
   );
@@ -119,7 +126,7 @@ export function LadderSheetView({ sheet, number, site, tier, ...handlers }: Prop
   const sheetHeight = 40 + heights.reduce((sum, height) => sum + height, 0) + TITLE_BLOCK.height + 30;
   return (
     <div className='mimic-v2-sheet-viewer'>
-      <svg className='mimic-v2-sheet mimic-v2-ladder' viewBox={`0 0 ${WIDTH} ${sheetHeight}`} width={WIDTH} height={sheetHeight} role='img' aria-label={`${sheet.breakerName} trip and close circuits`}>
+      <svg className='mimic-v2-sheet mimic-v2-ladder' viewBox={`0 0 ${WIDTH} ${sheetHeight}`} width={WIDTH} height={sheetHeight} role='img' aria-label={sheet.title}>
         <rect className='mimic-v2-sheet-paper' x={0} y={0} width={WIDTH} height={sheetHeight} />
         <rect className='mimic-v2-sheet-frame' x={10} y={10} width={WIDTH - 20} height={sheetHeight - 20} />
         {sheet.circuits.map((circuit, index) => <Circuit key={circuit.id} circuit={circuit} top={tops[index]} {...handlers} />)}
@@ -128,7 +135,7 @@ export function LadderSheetView({ sheet, number, site, tier, ...handlers }: Prop
           <line x1={0} y1={26} x2={TITLE_BLOCK.width} y2={26} />
           <line x1={0} y1={50} x2={TITLE_BLOCK.width} y2={50} />
           <line x1={180} y1={26} x2={180} y2={TITLE_BLOCK.height} />
-          <text x={8} y={18} className='strong'>{short(`TRIP & CLOSE · ${sheet.breakerName.toUpperCase()}`, 36)}</text>
+          <text x={8} y={18} className='strong'>{short(sheet.title.toUpperCase(), 36)}</text>
           <text x={8} y={42}><title>{site}</title>{short(site.toUpperCase(), 26)}</text>
           <text x={8} y={66}>SHEET {number} · GENERATED</text>
           <text x={188} y={42}>{secondaryConventions[sheet.convention].label.toUpperCase()}</text>

@@ -55,6 +55,7 @@ export function createScenarioFromDrawing(doc: DrawingDocument, patch: Partial<S
     failureRules: patch.failureRules ?? { requireNoLiveEarthConflict: true, requireVoltageSegregation: true, maxWrongOperations: 3 },
     expectedSolution: patch.expectedSolution ?? [],
     switchingSheets: patch.switchingSheets ?? [],
+    initialSecondary: patch.initialSecondary ?? doc.secondary,
     workspace: patch.workspace,
     preferredOperateView: patch.preferredOperateView,
     switchingProgress: {},

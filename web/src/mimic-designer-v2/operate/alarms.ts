@@ -1,8 +1,8 @@
 import type { ElectricalSymbol, OperationEvent, ScenarioEventSeverity } from '../drawing/model';
 
 /**
- * The control room's alarm list. In Phase A it is fed by the operation event
- * log; later phases raise alarms from the secondary systems themselves.
+ * The control room's alarm list: moments from the operation event log, and
+ * standing conditions raised by the secondary systems themselves.
  */
 
 export function eventSeverity(event: OperationEvent): ScenarioEventSeverity {
@@ -27,6 +27,16 @@ export interface Alarm {
   text: string;
   source?: string;
   acknowledged: boolean;
+  /** Lasts while its condition does, rather than recording a moment. */
+  standing?: boolean;
+}
+
+/** A condition that stays in alarm until put right. See secondary/supervision.ts. */
+export interface StandingAlarmInput {
+  id: string;
+  priority: AlarmPriority;
+  text: string;
+  objectId?: string;
 }
 
 const priorityOf = (severity: ScenarioEventSeverity): AlarmPriority | undefined => {
@@ -37,7 +47,7 @@ const priorityOf = (severity: ScenarioEventSeverity): AlarmPriority | undefined 
 };
 
 /** Events that would raise an alarm in a control room, newest first. Routine operations do not. */
-export function deriveAlarms(events: OperationEvent[], acknowledged: ReadonlySet<string>): Alarm[] {
+export function deriveAlarms(events: OperationEvent[], acknowledged: ReadonlySet<string>, standing: StandingAlarmInput[] = []): Alarm[] {
   const alarms: Alarm[] = [];
   for (const event of events) {
     const severity = eventSeverity(event);
@@ -45,7 +55,9 @@ export function deriveAlarms(events: OperationEvent[], acknowledged: ReadonlySet
     if (!priority) continue;
     alarms.push({ id: event.id, time: event.timestamp, priority, severity, text: event.message, source: event.targetObjectId ?? event.source, acknowledged: acknowledged.has(event.id) });
   }
-  return alarms.reverse();
+  // Standing alarms head the list: they describe the plant now, not a moment past.
+  const standingAlarms = standing.map((item): Alarm => ({ id: `standing:${item.id}`, time: '', priority: item.priority, severity: item.priority === 1 ? 'fault' : item.priority === 2 ? 'alarm' : 'warning', text: item.text, source: item.objectId ?? 'secondary', acknowledged: acknowledged.has(`standing:${item.id}`), standing: true }));
+  return [...standingAlarms.sort((a, b) => a.priority - b.priority), ...alarms.reverse()];
 }
 
 export function alarmSummary(alarms: Alarm[]) {

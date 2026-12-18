@@ -40,6 +40,8 @@ import { addFault, clearFault, createFault, expireTransientFaults } from '../fau
 import { renderBusbarsForView, renderConductorsForView, renderSymbolsForView } from '../rendering/phaseExpansion';
 import { busbarJoinMarkers } from '../rendering/busbarJoinMarkers';
 import { deriveSimulationState, mergePhaseValues } from '../simulation/powerFlow';
+import { stepProtection } from '../simulation/protection';
+import { standingConditions } from '../secondary/supervision';
 import { powerEndpointLabel } from '../simulation/powerRoles';
 import { builtInExamples, builtInTemplates, createDrawingFromTemplate, insertTemplateIntoDrawing, type DrawingTemplate } from '../templates';
 import { activeDrawingId, deleteDrawing, duplicateDrawing, listDrawings, loadDrawing, renameDrawing, saveDraft, saveDrawing, saveDrawingAs, type DrawingSummary } from '../persistence/drawingStore';
@@ -59,8 +61,9 @@ import { SwitchingSheetPanel } from './panels/SwitchingSheetPanel';
 import { AlarmList, ControlPanel, ControlRoomStatusBar } from './panels/ControlRoom';
 import { ProtectionSheet } from './sheets/ProtectionSheet';
 import { issueBreakerCommand } from '../secondary/commands';
-import { resolveSecondary, setLocalRemote, setMcbClosed, setSupplyHealthy } from '../secondary/ladder';
-import { buildLadderSheet, protectSheetIndex, type ElementAction } from '../secondary/ladderSheet';
+import { describeContact, resolveSecondary, setLocalRemote, setMcbClosed, setSupplyHealthy } from '../secondary/ladder';
+import { buildInterlockSheet, buildLadderSheet, protectSheetIndex, type ElementAction } from '../secondary/ladderSheet';
+import { defeatInterlock, reportFaultyInterlock, resolveInterlocks } from '../secondary/interlocks';
 import { LadderSheetView } from './sheets/LadderSheetView';
 import { buildProtectionBlockDiagram, type DiagramBlock } from '../secondary/protectionBlockDiagram';
 import { conventionOrder, isConventionAvailable, secondaryConventions, type SecondaryConvention } from '../secondary/conventions';
@@ -276,6 +279,8 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
   const [scenarioViewLocked, setScenarioViewLocked] = useState(false);
   const [acknowledgedAlarms, setAcknowledgedAlarms] = useState<ReadonlySet<string>>(() => new Set());
   const [controlResult, setControlResult] = useState<string | undefined>();
+  /** The device whose interlock last refused an operation, highlighted on the interlocking sheet. */
+  const [interlockFocus, setInterlockFocus] = useState<string | undefined>();
   const [selectedSheetBlock, setSelectedSheetBlock] = useState<DiagramBlock | undefined>();
   const [escapeMenuOpen, setEscapeMenuOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -830,7 +835,8 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
   const toggleMode = (id: ModeId) => setWorkspaceModes((current) => ({ ...current, [id]: !current[id] }));
   /** Operate › Control room: indications, alarms and select-before-operate controls. */
   const inControlRoom = workspace === 'operate' && operateView === 'control-room';
-  const alarms = useMemo(() => deriveAlarms(doc.operationEvents, acknowledgedAlarms), [doc.operationEvents, acknowledgedAlarms]);
+  const standing = useMemo(() => standingConditions(doc), [doc]);
+  const alarms = useMemo(() => deriveAlarms(doc.operationEvents, acknowledgedAlarms, standing), [doc.operationEvents, acknowledgedAlarms, standing]);
   const alarmStatus = useMemo(() => alarmSummary(alarms), [alarms]);
   /** Protect › the protection block diagram, generated from the relay model. */
   const secondaryConvention: SecondaryConvention = doc.uiState.secondaryConvention ?? 'plain';
@@ -844,12 +850,25 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
   const sheetIndex = useMemo(() => protectSheetIndex(doc), [doc]);
   const [activeSheetId, setActiveSheetId] = useState('protection-block-diagram');
   const protectSheet = sheetIndex.find((entry) => entry.id === activeSheetId) ?? sheetIndex[0];
-  const ladderSheet = useMemo(() => (protectSheet.breakerId ? buildLadderSheet(doc, protectSheet.breakerId, learningTier, secondaryConvention) : undefined), [doc, protectSheet.breakerId, learningTier, secondaryConvention]);
+  const ladderSheet = useMemo(() => {
+    if (protectSheet.id === 'interlocking') return buildInterlockSheet(doc, topology, operateState, learningTier, secondaryConvention);
+    return protectSheet.breakerId ? buildLadderSheet(doc, protectSheet.breakerId, learningTier, secondaryConvention) : undefined;
+  }, [doc, topology, operateState, protectSheet.id, protectSheet.breakerId, learningTier, secondaryConvention]);
+  const selectedInterlock = useMemo(() => (protectSheet.id === 'interlocking' && selected.length === 1 ? resolveInterlocks(doc, topology).find((circuit) => circuit.objectId === selected[0]) : undefined), [protectSheet.id, selected, doc, topology]);
   const openSheet = (id: string) => { setActiveSheetId(id); setSelectedSheetBlock(undefined); };
   const onLadderAction = (action: ElementAction) => {
     if (action.kind === 'toggle-local-remote') {
       const current = resolveSecondary(doc).switches.find((item) => item.id === action.switchId);
       commit(setLocalRemote(doc, action.switchId, current?.position === 'local' ? 'remote' : 'local'));
+      return;
+    }
+    if (action.kind === 'toggle-override') {
+      const defeated = !resolveSecondary(doc).overrides?.includes(action.objectId);
+      const nextDoc = defeatInterlock(doc, action.objectId, defeated);
+      commit(nextDoc);
+      setLastOperationReason(nextDoc.operationEvents.at(-1)?.message ?? '');
+      // Defeating an interlock is a wrong operation in any exercise.
+      if (activeScenarioPackage) recordScenarioAction(nextDoc, activeScenarioPackage.scenario, defeated);
       return;
     }
     const breaker = doc.objects.symbols.find((symbol) => symbol.id === action.breakerId);
@@ -862,7 +881,8 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
   const scenarioRestrictions = activeScenario?.restrictions ?? {};
   const activeScenarioLoaded = mode === 'operate' && Boolean(activeScenarioPackage) && Boolean(doc.activeScenarioId);
   const focusedOperateMode = activeScenarioLoaded && activeScenario?.mode !== 'sandbox';
-  const showingSheet = activeWorkspace.canvas === 'sheet' && !focusedOperateMode;
+  // Lessons reach Protect too: a learner traces a fault from the control room to its circuit.
+  const showingSheet = activeWorkspace.canvas === 'sheet';
   const scenarioSelectorOnly = scenarioCatalogueOpen && !activeScenarioLoaded;
   const buildingScenario = Boolean(activeScenario?.tags?.some((tag) => tag === 'build' || tag.includes('build')));
   const editingToolsDisabled = !learningVisibility.allowDrawingTools || (focusedOperateMode && scenarioRestrictions.disableDrawingTools);
@@ -896,11 +916,13 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
     setUndoStack((prev) => [...prev, doc]);
     setRedoStack([]);
     setLastOperationReason(result.reason);
+    if (result.refused && /interlocked/.test(result.reason)) setInterlockFocus(symbol.id);
     setDirty(true);
     if (activeScenarioPackage) {
       const event = nextDoc.operationEvents[nextDoc.operationEvents.length - 1];
       if (event) {
-        const recorded = recordScenarioOperation(activeScenarioPackage.scenario, event, disconnectorLiveOperation || !sequence.ok || event.message.toLowerCase().includes('arced'));
+        // A refused operation moved nothing, so it cannot have switched load.
+        const recorded = recordScenarioOperation(activeScenarioPackage.scenario, event, (disconnectorLiveOperation && !result.refused) || !sequence.ok || event.message.toLowerCase().includes('arced'));
         const evaluated = evaluateScenario(nextDoc, recorded);
         setActiveScenarioPackage({ ...activeScenarioPackage, scenario: evaluated.scenario, drawing: evaluated.doc });
         setScenarioMessage(evaluated.messages.join(' '));
@@ -1858,6 +1880,35 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
     if (!learningVisibility.allowFaultTools && tool === 'fault') setTool('select');
   }, [doc.activeView, learningVisibility, overlayMode, showTopologyOverlay, tool]);
 
+  /**
+   * Protection runs in real time while the simulation runs, and always during a
+   * scenario: relays pick up, time out and trip through the trip circuits.
+   */
+  const protectionRunning = doc.simulationState.running || activeScenarioLoaded;
+  const latest = useRef({ doc, activeScenarioPackage });
+  latest.current = { doc, activeScenarioPackage };
+  useEffect(() => {
+    if (!protectionRunning) return;
+    const timer = window.setInterval(() => {
+      const { doc: current, activeScenarioPackage: pkg } = latest.current;
+      if (!current.relays.length) return;
+      const graph = extractTopology(current);
+      const stepped = stepProtection(current, deriveSimulationState(current, graph, deriveOperationState(current, graph)));
+      if (stepped === current) return;
+      const nextDoc = migrateDrawingDocument(stepped)!;
+      if (pkg && nextDoc.activeScenarioId === pkg.scenario.id) {
+        const evaluated = evaluateScenario(nextDoc, pkg.scenario);
+        setDoc(evaluated.doc);
+        setActiveScenarioPackage({ ...pkg, scenario: evaluated.scenario, drawing: evaluated.doc });
+        openScenarioOutcome(evaluated);
+      } else {
+        setDoc(nextDoc);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+    // The timer reads the latest document and scenario through `latest`, so it depends only on whether it runs.
+  }, [protectionRunning]);
+
   useEffect(() => {
     if (!doc.faults.some((fault) => fault.active && !fault.persistent && fault.durationMs)) return;
     const timer = window.setInterval(() => {
@@ -2126,6 +2177,24 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
     </label>;
   };
 
+  /** The selected interlock on the interlocking sheet: what it requires, and reporting it as faulty. */
+  const interlockInspector = workspace === 'protect' && protectSheet.id === 'interlocking' && selectedInterlock ? (
+<section className='mimic-v2-manager-panel mimic-v2-sheet-inspector'>
+        <h4>{selectedInterlock.name}</h4>
+        <p>{selectedInterlock.generated ? 'Generated from the plant around it.' : 'Stored on this drawing, not generated. Check it against the plant.'}</p>
+        <p>Permits operation while all of these hold:</p>
+        <ul>{selectedInterlock.rungs[0]?.contacts.map((contact) => <li key={contact.id}>{describeContact(doc, resolveSecondary(doc), contact.source)}{contact.source.kind === 'plant-aux' ? ` ${contact.source.contact === 'b' ? 'made (device open)' : 'made (device closed)'}` : ''}</li>)}</ul>
+        {!selectedInterlock.rungs[0]?.contacts.length && <p>Nothing: it always permits.</p>}
+        <button className='mimic-v2-chip' onClick={() => {
+          const nextDoc = reportFaultyInterlock(doc, selectedInterlock.objectId);
+          commit(nextDoc);
+          const wrong = Boolean(activeScenario?.objectives.some((objective) => objective.type === 'identify-faulty-interlock' && objective.targetObjectId !== selectedInterlock.objectId));
+          if (activeScenarioPackage) recordScenarioAction(nextDoc, activeScenarioPackage.scenario, wrong);
+          setLastOperationReason(nextDoc.operationEvents.at(-1)?.message ?? '');
+        }}>Report this interlock as faulty</button>
+      </section>
+  ) : null;
+
   return <div className='mimic-v2-root' data-theme={theme}>
     {(focusedOperateMode ? buildingScenario : panel('palette')) && !placementDisabled && <aside className='mimic-v2-sidebar'>
       <h3>Components</h3>
@@ -2181,7 +2250,7 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
       <div className='mimic-v2-toolbar'>
         {focusedOperateMode && <button className='mimic-v2-btn active' title='Scenario menu (Esc)' onClick={() => setScenarioMenuOpen(true)}>Menu</button>}
         {!focusedOperateMode && <button className={`mimic-v2-btn ${escapeMenuOpen ? 'active' : ''}`} title='Application menu (Esc)' onClick={() => setEscapeMenuOpen(true)}>Menu</button>}
-        {!focusedOperateMode && <div className='mimic-v2-tool-group mimic-v2-workspace-switcher'><span>Workspace</span>{workspaceOrder.map((id) => <button key={id} type='button' className={`mimic-v2-btn mimic-v2-workspace-${id} ${workspace === id ? 'active' : ''}`} title={`The substation ${workspaces[id].aspect}. ${workspaces[id].description}`} onClick={() => selectWorkspace(id)}>{workspaces[id].label}</button>)}</div>}
+        {(!focusedOperateMode || !buildingScenario) && <div className='mimic-v2-tool-group mimic-v2-workspace-switcher'><span>Workspace</span>{workspaceOrder.filter((id) => !focusedOperateMode || id !== 'design').map((id) => <button key={id} type='button' className={`mimic-v2-btn mimic-v2-workspace-${id} ${workspace === id ? 'active' : ''}`} title={`The substation ${workspaces[id].aspect}. ${workspaces[id].description}`} onClick={() => selectWorkspace(id)}>{workspaces[id].label}</button>)}</div>}
         {!focusedOperateMode && workspace === 'operate' && <div className='mimic-v2-tool-group mimic-v2-view-switcher'><span>View</span>{(Object.keys(operateViews) as OperateView[]).map((view) => <button key={view} type='button' className={`mimic-v2-btn ${operateView === view ? 'active' : ''}`} title={operateViews[view].description} onClick={() => selectWorkspace('operate', view)}>{operateViews[view].label}</button>)}</div>}
         {showingSheet && <div className='mimic-v2-tool-group mimic-v2-sheet-index'><span>Sheet</span><select aria-label='Protect sheet' value={protectSheet.id} onChange={(event) => openSheet(event.target.value)}>{sheetIndex.map((entry) => <option key={entry.id} value={entry.id}>{entry.number} {entry.title}</option>)}</select></div>}
         {showingSheet && <div className='mimic-v2-tool-group mimic-v2-convention-switcher'><span>Labels</span>{conventionOrder.map((id) => <button key={id} type='button' className={`mimic-v2-btn ${secondaryConvention === id ? 'active' : ''}`} disabled={!isConventionAvailable(id)} title={isConventionAvailable(id) ? `${secondaryConventions[id].description}${secondaryConventions[id].reference ? ` (${secondaryConventions[id].reference})` : ''}` : `${secondaryConventions[id].label}: definitions not supplied yet`} onClick={() => setSecondaryConvention(id)}>{secondaryConventions[id].label}</button>)}</div>}
@@ -2189,9 +2258,8 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
         {focusedOperateMode ? <>
           <div className='mimic-v2-tool-group'><span>{activeScenarioPackage?.title ?? 'Scenario'}</span></div>
           {workspace === 'operate' && <div className='mimic-v2-tool-group mimic-v2-view-switcher'><span>View</span>{(Object.keys(operateViews) as OperateView[]).map((view) => <button key={view} type='button' className={`mimic-v2-btn ${operateView === view ? 'active' : ''}`} disabled={scenarioViewLocked && operateView !== view} title={scenarioViewLocked ? 'This scenario fixes the view' : operateViews[view].description} onClick={() => { setOperateView(view); setTool(view === 'control-room' ? 'select' : 'operate'); setControlResult(undefined); }}>{operateViews[view].label}</button>)}</div>}
-          <div className='mimic-v2-tool-group'><span>Mode</span><button className='mimic-v2-btn active'>Operate</button></div>
-          <div className='mimic-v2-tool-group'><span>Tools</span><button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='select'?'active':''}`} aria-label='Select' title='Select and inspect equipment' onClick={() => setTool('select')}>{toolIcon('select')}</button>{!inControlRoom && <button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='operate'?'active':''}`} aria-label='Operate' title='Operate switchgear' onClick={() => setTool('operate')}>{toolIcon('operate')}</button>}{learningVisibility.allowFaultTools && !inControlRoom && <button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='fault'?'active':''}`} aria-label='Fault' title='Apply a fault or thermal condition' onClick={() => setTool('fault')}>{toolIcon('fault')}</button>}{buildingScenario && !editingToolsDisabled && <button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='conductor'?'active':''}`} aria-label='Conductor' title='Draw conductor, busbar, cable, or overhead line' onClick={() => setTool('conductor')}>{toolIcon('conductor')}</button>}<button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='pan'?'active':''}`} aria-label='Pan' title='Pan the canvas' onClick={() => setTool('pan')}>{toolIcon('pan')}</button>{tool === 'conductor' && buildingScenario && !editingToolsDisabled && <select value={conductorToolKind} title='Conductor type' onChange={(event) => setConductorToolKind(event.target.value as ConductorToolKind)}><option value='busbar'>Busbar</option><option value='cable'>Cable</option><option value='overhead-line'>Overhead line</option></select>}</div>
-          {(learningVisibility.showThermalOverlay || learningVisibility.showProtectionManager) && <div className='mimic-v2-tool-group'><span>Overlay</span><button className={`mimic-v2-btn ${overlayMode==='none'?'active':''}`} onClick={() => setOverlayMode('none')}>None</button>{learningVisibility.showThermalOverlay && <button className={`mimic-v2-btn ${overlayMode==='thermal'?'active':''}`} onClick={() => setOverlayMode('thermal')}>Thermal</button>}{learningVisibility.showProtectionManager && <button className={`mimic-v2-btn ${overlayMode==='protection'?'active':''}`} onClick={() => setOverlayMode('protection')}>Protection</button>}{learningVisibility.showProtectionManager && <button className='mimic-v2-btn' onClick={openProtectionModal}>Protection...</button>}</div>}
+          {!showingSheet && <div className='mimic-v2-tool-group'><span>Tools</span><button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='select'?'active':''}`} aria-label='Select' title='Select and inspect equipment' onClick={() => setTool('select')}>{toolIcon('select')}</button>{!inControlRoom && <button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='operate'?'active':''}`} aria-label='Operate' title='Operate switchgear' onClick={() => setTool('operate')}>{toolIcon('operate')}</button>}{learningVisibility.allowFaultTools && !inControlRoom && <button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='fault'?'active':''}`} aria-label='Fault' title='Apply a fault or thermal condition' onClick={() => setTool('fault')}>{toolIcon('fault')}</button>}{buildingScenario && !editingToolsDisabled && <button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='conductor'?'active':''}`} aria-label='Conductor' title='Draw conductor, busbar, cable, or overhead line' onClick={() => setTool('conductor')}>{toolIcon('conductor')}</button>}<button className={`mimic-v2-btn mimic-v2-icon-btn ${tool==='pan'?'active':''}`} aria-label='Pan' title='Pan the canvas' onClick={() => setTool('pan')}>{toolIcon('pan')}</button>{tool === 'conductor' && buildingScenario && !editingToolsDisabled && <select value={conductorToolKind} title='Conductor type' onChange={(event) => setConductorToolKind(event.target.value as ConductorToolKind)}><option value='busbar'>Busbar</option><option value='cable'>Cable</option><option value='overhead-line'>Overhead line</option></select>}</div>}
+          {!showingSheet && (learningVisibility.showThermalOverlay || learningVisibility.showProtectionManager) && <div className='mimic-v2-tool-group'><span>Overlay</span><button className={`mimic-v2-btn ${overlayMode==='none'?'active':''}`} onClick={() => setOverlayMode('none')}>None</button>{learningVisibility.showThermalOverlay && <button className={`mimic-v2-btn ${overlayMode==='thermal'?'active':''}`} onClick={() => setOverlayMode('thermal')}>Thermal</button>}{learningVisibility.showProtectionManager && <button className={`mimic-v2-btn ${overlayMode==='protection'?'active':''}`} onClick={() => setOverlayMode('protection')}>Protection</button>}{learningVisibility.showProtectionManager && <button className='mimic-v2-btn' onClick={openProtectionModal}>Protection...</button>}</div>}
         </> : <>
           <div className='mimic-v2-tool-group'><span>Tier</span><select value={learningTier} title={learningTiers[learningTier].explanationStyle} onChange={(event) => setLearningTier(event.target.value as LearningTier)}>{learningTierOrder.map((tier) => <option key={tier} value={tier}>{tier}</option>)}</select></div>
           {activeWorkspace.canvas !== 'sheet' && <div className='mimic-v2-tool-group'><span>Tools</span>{activeWorkspace.tools.filter((item) => item !== 'conductor' || !editingToolsDisabled).map((item) => <button key={item} className={`mimic-v2-btn mimic-v2-icon-btn ${tool === item ? 'active' : ''}`} aria-label={toolLabels[item].name} title={toolLabels[item].title} onClick={() => setTool(item)}>{toolIcon(item)}</button>)}{tool === 'conductor' && !editingToolsDisabled && <select value={conductorToolKind} title='Conductor type' onChange={(event) => setConductorToolKind(event.target.value as ConductorToolKind)}><option value='busbar'>Busbar</option><option value='cable'>Cable</option><option value='overhead-line'>Overhead line</option></select>}</div>}
@@ -2212,6 +2280,8 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
         onToggleMcb={(id, closed) => commit(setMcbClosed(doc, id, closed))}
         onToggleSupply={(id, healthy) => commit(setSupplyHealthy(doc, id, healthy))}
         onAction={onLadderAction}
+        highlightObjectIds={[interlockFocus, ...selected].filter(Boolean) as string[]}
+        onSelectCoil={(id) => { setSelected([id]); setInterlockFocus(undefined); }}
       />}
       {showingSheet && !ladderSheet && <ProtectionSheet diagram={protectionDiagram} site={doc.name} tier={learningTier} selectedBlockId={selectedSheetBlock?.id} onSelectBlock={selectSheetBlock} />}
       {showingSheet ? null : scenarioSelectorOnly ? <div className='mimic-v2-canvas mimic-v2-canvas-empty' /> : <svg ref={svgRef} className='mimic-v2-canvas' onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp} onDoubleClick={() => finishPath()} onContextMenu={(event) => { event.preventDefault(); setDraftPath([]); setCursorPoint(null); }}>
@@ -2303,6 +2373,7 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
         <button className='mimic-v2-camera-btn' title='Zoom in' onClick={() => zoomFromCanvasCenter(1.1)}>+</button>
       </div>}
       {focusedOperateMode && activeScenario && sheetInProgress && <SwitchingSheetPanel sheet={sheetInProgress} progress={progressFor(activeScenario, sheetInProgress.id)} doc={doc} reference={sheetReference} message={sheetMessage} onReadback={(instructionId, colours) => readbackInstruction(sheetInProgress.id, instructionId, colours)} />}
+      {focusedOperateMode && interlockInspector && <div className='mimic-v2-sheet-float'>{interlockInspector}</div>}
       {focusedOperateMode && <div className='mimic-v2-lesson-callout'>
         <strong>{activeTeachingStep?.title ?? activeScenarioPackage?.title ?? 'Operations mode'}</strong>
         <p>{activeTeachingStep?.body ?? scenarioMessage}</p>
@@ -2341,6 +2412,7 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
         controlLocation={selectedObject.type === 'circuit-breaker' ? resolveSecondary(doc).switches.find((item) => item.breakerId === selectedObject.id)?.position : undefined}
         onExecute={() => setControlResult(operateSymbol(selectedObject, { location: 'remote' }))}
         onClose={() => { setSelected([]); setControlResult(undefined); }}
+        onShowInterlock={controlResult && /interlocked/.test(controlResult) ? () => { setInterlockFocus(selectedObject.id); selectWorkspace('protect'); openSheet('interlocking'); } : undefined}
       />}
       {panel('eventLog') && <section className='mimic-v2-event-log' aria-label='Operational event log'>
         <header>
@@ -2386,6 +2458,7 @@ export function MimicDesignerV2({ onRequestMenu, initialPlatformView }: Props): 
           {learnMore('power-flow', learningTier).map((item) => <p key={item.tier}><strong>{item.tier}:</strong> {item.text}</p>)}
         </details>
       </section>}
+      {!focusedOperateMode && interlockInspector}
       {workspace === 'protect' && selectedSheetBlock && <section className='mimic-v2-manager-panel mimic-v2-sheet-inspector'>
         <h4>{selectedSheetBlock.label}</h4>
         {selectedSheetBlock.detail && <p>{selectedSheetBlock.detail}</p>}
